@@ -113,7 +113,6 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
     <div className="photo-content-body">
       <div className="reactions">
         {isMine&&<ReceivedReactions compact kinds={data?received:entry.receivedReactions??[]}/>}
-        {!isMine&&<div className="sent-reactions" aria-label="送ったリアクション">{REACTION_OPTIONS.filter(option=>data?.selected.includes(option.kind)).map(option=><span key={option.kind} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div>}
         {!isMine&&entry.description&&<div className="comment-item author-description"><p>{entry.description}</p></div>}
         {error&&<p className="form-error" role="alert">{error}</p>}
         {data?.nextCursor&&<button className="text-button load-comments" disabled={busy} onClick={()=>run(async()=>{const older=await actions.load(data.nextCursor!);setData(d=>d?{...d,nextCursor:older.nextCursor,comments:[...older.comments,...d.comments]}:older);})}>以前のコメントを表示</button>}

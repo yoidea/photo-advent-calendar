@@ -16,13 +16,14 @@ async function handle(request: Request) {
       const cals = await db().prepare(`${CALENDAR_SELECT} JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY g.created_at DESC`).bind(u.id).all<CalRow>();
       const selected = url.searchParams.get("calendar"), c = selected ? await calendar(selected, u.id) : cals.results[0] ?? null;
       if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
-      const [members, posts, invites, received] = await Promise.all([
+      const [members, posts, invites, received, feedback] = await Promise.all([
         db().prepare("SELECT p.id,coalesce(nullif(m.nickname,''),p.name) AS name,CASE WHEN p.id=g.owner_id THEN 'owner' ELSE 'member' END AS role FROM people p JOIN members m ON m.user_id=p.id JOIN groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY m.joined_at,p.id").bind(c.groupId).all(),
-        db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
+        db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,e.feedback_version AS feedbackVersion,e.feedback_seen_version AS feedbackSeenVersion,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
         c.ownerId === u.id ? db().prepare("SELECT id,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE group_id=? ORDER BY created_at DESC LIMIT 100").bind(c.groupId).all<{id:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>() : Promise.resolve({ results: [] }),
         db().prepare("SELECT h.entry_id AS entryId,'heart' AS kind FROM hearts h JOIN entries e ON e.id=h.entry_id WHERE e.calendar_id=? AND e.author_id=? UNION SELECT r.entry_id AS entryId,r.kind FROM photo_reactions r JOIN entries e ON e.id=r.entry_id WHERE e.calendar_id=? AND e.author_id=?").bind(c.id,u.id,c.id,u.id).all<{entryId:string;kind:ReactionKind}>(),
+        db().prepare("WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at FROM comments), ranked AS (SELECT *,row_number() OVER (PARTITION BY entry_id,user_id ORDER BY created_at DESC,id DESC) AS rn FROM all_comments) SELECT c.entry_id AS entryId FROM ranked c JOIN entries e ON e.id=c.entry_id WHERE e.calendar_id=? AND e.author_id=? AND c.user_id<>e.author_id AND c.rn=1 AND c.body<>''").bind(c.id,u.id).all<{entryId:string}>(),
       ]);
-      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => ({...visibleEntry(e,u.id,now),...(e.authorId===u.id?{receivedReactions:received.results.filter(r=>r.entryId===e.id).map(r=>r.kind)}:{})})), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
+      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => ({...visibleEntry(e,u.id,now),...(e.authorId===u.id?{receivedReactions:received.results.filter(r=>r.entryId===e.id).map(r=>r.kind),feedbackVersion:e.feedbackVersion,unreadFeedback:e.feedbackVersion>e.feedbackSeenVersion&&(received.results.some(r=>r.entryId===e.id)||feedback.results.some(r=>r.entryId===e.id))}:{})})), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
     }
     if (request.method === "POST" && p[0] === "groups" && p.length === 1) {
       const body = await request.json() as Record<string, unknown>, nickname = field(body.nickname, "ニックネーム", 24), year = new Date(now + 9*60*60*1000).getUTCFullYear();
@@ -152,6 +153,15 @@ async function handle(request: Request) {
       await db().prepare("INSERT OR IGNORE INTO openings (entry_id,user_id,opened_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
       return json(visibleEntry({ ...e, opened:1 },u.id,now));
     }
+    if(request.method==="POST"&&p[0]==="entries"&&p[2]==="feedback-read"&&p.length===3){
+      const e=await entry(p[1],u.id);
+      if(e.authorId!==u.id)fail(403,"自分の写真の反応のみ確認できます。");
+      const body=await request.json() as {version?:unknown};
+      if(typeof body.version!=="number"||!Number.isSafeInteger(body.version)||body.version<0||body.version>e.feedbackVersion)fail(400,"確認する反応が無効です。");
+      // Acknowledge only the version actually fetched; later arrivals stay unread.
+      await db().prepare("UPDATE entries SET feedback_seen_version=max(feedback_seen_version,?) WHERE id=? AND author_id=?").bind(body.version,e.id,u.id).run();
+      return json({ok:true});
+    }
     if (p[0] === "entries" && p.length >= 3 && ["reactions","heart","reaction","comments"].includes(p[2])) {
       const e = await entry(p[1],u.id);
       if (!canReadEntry(e.authorId===u.id,!!e.opened,e.year,e.day,now)) fail(403,"写真を開封してから操作してください。");
@@ -174,7 +184,7 @@ async function handle(request: Request) {
         const counts=Object.fromEntries(REACTION_OPTIONS.map(option=>[option.kind,option.kind==="heart"?count?.n??0:emotions.results.find(r=>r.kind===option.kind)?.n??0]));
         const selected=REACTION_OPTIONS.filter(option=>option.kind==="heart"?!!liked:!!emotions.results.find(r=>r.kind===option.kind)?.selected).map(option=>option.kind);
         const page=rows.results.slice(0,50);
-        return json({heartCount:count?.n??0,liked:!!liked,counts,selected,comments:page.reverse(),nextCursor:rows.results.length>50?page[0].id:null});
+        return json({heartCount:count?.n??0,liked:!!liked,counts,selected,comments:page.reverse(),nextCursor:rows.results.length>50?page[0].id:null,...(e.authorId===u.id?{feedbackVersion:e.feedbackVersion}:{})});
       }
       if (request.method === "POST" && p[2] === "reaction" && p.length === 3) {
         if(e.authorId===u.id)fail(400,"自分の写真にはリアクションできません。");
@@ -183,10 +193,10 @@ async function handle(request: Request) {
         const kind=body.kind as ReactionKind;
         if(kind==="heart"){
           // Keep existing hearts and the original heart API compatible.
-          if(body.active)await db().prepare("INSERT OR IGNORE INTO hearts (entry_id,user_id,created_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
+          if(body.active)await db().batch([db().prepare("UPDATE entries SET feedback_version=feedback_version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM hearts WHERE entry_id=? AND user_id=?)").bind(e.id,e.id,u.id),db().prepare("INSERT OR IGNORE INTO hearts (entry_id,user_id,created_at) VALUES (?,?,?)").bind(e.id,u.id,now)]);
           else await db().prepare("DELETE FROM hearts WHERE entry_id=? AND user_id=?").bind(e.id,u.id).run();
         }else if(body.active){
-          await db().prepare("INSERT OR IGNORE INTO photo_reactions (entry_id,user_id,kind,created_at) VALUES (?,?,?,?)").bind(e.id,u.id,kind,now).run();
+          await db().batch([db().prepare("UPDATE entries SET feedback_version=feedback_version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM photo_reactions WHERE entry_id=? AND user_id=? AND kind=?)").bind(e.id,e.id,u.id,kind),db().prepare("INSERT OR IGNORE INTO photo_reactions (entry_id,user_id,kind,created_at) VALUES (?,?,?,?)").bind(e.id,u.id,kind,now)]);
         }else{
           await db().prepare("DELETE FROM photo_reactions WHERE entry_id=? AND user_id=? AND kind=?").bind(e.id,u.id,kind).run();
         }
@@ -196,7 +206,7 @@ async function handle(request: Request) {
         if(e.authorId===u.id)fail(400,"自分の写真にハートは付けられません。");
         const body=await request.json() as {liked?:unknown};
         if(typeof body.liked!=="boolean")fail(400,"設定値が無効です。");
-        if(body.liked)await db().prepare("INSERT OR IGNORE INTO hearts (entry_id,user_id,created_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
+        if(body.liked)await db().batch([db().prepare("UPDATE entries SET feedback_version=feedback_version+1 WHERE id=? AND NOT EXISTS (SELECT 1 FROM hearts WHERE entry_id=? AND user_id=?)").bind(e.id,e.id,u.id),db().prepare("INSERT OR IGNORE INTO hearts (entry_id,user_id,created_at) VALUES (?,?,?)").bind(e.id,u.id,now)]);
         else await db().prepare("DELETE FROM hearts WHERE entry_id=? AND user_id=?").bind(e.id,u.id).run();
         return json({ok:true});
       }
@@ -205,7 +215,10 @@ async function handle(request: Request) {
         const body=await request.json() as {body?:unknown}, text=field(body.body,"コメント",500);
         const recent=await db().prepare("SELECT count(*) AS n FROM (SELECT user_id,created_at FROM comments UNION ALL SELECT user_id,created_at FROM photo_comments) WHERE user_id=? AND created_at>?").bind(u.id,now-60000).first<{n:number}>();
         if((recent?.n??0)>=20)fail(429,"少し待ってから投稿してください。");
-        await db().prepare("INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?) ON CONFLICT(entry_id,user_id) DO UPDATE SET body=excluded.body,created_at=excluded.created_at").bind(crypto.randomUUID(),e.id,u.id,text,now).run();
+        await db().batch([
+          db().prepare("UPDATE entries SET feedback_version=feedback_version+1 WHERE id=? AND coalesce((SELECT body FROM (SELECT id,entry_id,user_id,body,created_at FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at FROM comments) WHERE entry_id=? AND user_id=? ORDER BY created_at DESC,id DESC LIMIT 1),'')<>?").bind(e.id,e.id,u.id,text),
+          db().prepare("INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?) ON CONFLICT(entry_id,user_id) DO UPDATE SET body=excluded.body,created_at=excluded.created_at").bind(crypto.randomUUID(),e.id,u.id,text,now),
+        ]);
         return json({ok:true},201);
       }
       if(request.method === "DELETE" && p[2] === "comments" && p.length === 4){

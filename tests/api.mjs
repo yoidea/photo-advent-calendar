@@ -99,6 +99,37 @@ try{
  eq((await call('host','entries','POST',form('写真も変更'))).status,200);eq((await state()).entries[0].partnerOpened,true);eq((await reactions()).comments[0].body,'また残します');
  const ownSummary=(await state()).entries[0].receivedReactions;eq(ownSummary.length,7);eq(ownSummary.includes('joy'),false);eq(ownSummary.includes('heart'),true);
  eq((await state('viewer')).entries[0].receivedReactions,undefined);
+ // Reading feedback is author-only, persistent, and never consumes a later arrival.
+ const unread=async()=>(await state()).entries.find(e=>e.id===photoId).unreadFeedback;
+ const acknowledge=version=>call('host',`entries/${photoId}/feedback-read`,'POST',{version});
+ eq(await unread(),true);
+ let feedback=await reactions('host');const firstSeen=feedback.feedbackVersion;
+ eq((await reactions('viewer')).feedbackVersion,undefined);
+ eq((await state('viewer')).entries[0].unreadFeedback,undefined);
+ eq((await call('viewer',`entries/${photoId}/feedback-read`,'POST',{version:firstSeen})).status,403);
+ eq((await call('outsider',`entries/${photoId}/feedback-read`,'POST',{version:firstSeen})).status,404);
+ for(const version of [-1,1.5,'1',firstSeen+1])eq((await acknowledge(version)).status,400);
+ eq((await call('host',`entries/${photoId}/feedback-read`,'POST',{version:firstSeen},{Origin:'https://other.test'})).status,403);
+ eq((await acknowledge(firstSeen)).status,200);eq(await unread(),false);eq(await unread(),false);
+ // Retrying a selected reaction or an unchanged comment does not notify again.
+ await reaction('viewer','laugh');eq(await unread(),false);
+ await call('viewer',`entries/${photoId}/comments`,'POST',{body:'また残します'});eq(await unread(),false);
+ // The first new version is displayed, but another comment arrives before its acknowledgement.
+ await reaction('viewer','joy');eq(await unread(),true);feedback=await reactions('host');
+ await call('viewer',`entries/${photoId}/comments`,'POST',{body:'新しいコメント'});
+ eq((await acknowledge(feedback.feedbackVersion)).status,200);eq(await unread(),true);
+ const newest=(await reactions('host')).feedbackVersion;eq(newest>feedback.feedbackVersion,true);
+ eq((await acknowledge(newest)).status,200);eq(await unread(),false);
+ eq((await acknowledge(firstSeen)).status,200);eq(await unread(),false);
+ await call('host','entries','POST',form('タイトル更新では通知しない'));eq(await unread(),false);
+ await call('viewer',`entries/${photoId}/comments`,'POST',{body:'編集したコメント'});eq(await unread(),true);
+ eq((await acknowledge((await reactions('host')).feedbackVersion)).status,200);eq(await unread(),false);
+ // Removing/re-adding a reaction is a new arrival; duplicate concurrent adds create one version.
+ await reaction('viewer','joy',false);const beforeAdds=(await reactions('host')).feedbackVersion;
+ const repeated=await Promise.all([reaction('viewer','joy'),reaction('viewer','joy')]);repeated.forEach(r=>eq(r.status,200));
+ eq((await reactions('host')).feedbackVersion,beforeAdds+1);eq(await unread(),true);
+ eq((await acknowledge((await reactions('host')).feedbackVersion)).status,200);eq(await unread(),false);
+
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'x'.repeat(501)})).status,400);
  const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
  // Two outstanding legacy invitations racing for one seat never admit three.
@@ -136,7 +167,7 @@ try{
  const kept=await state('host',otherId);eq(kept.calendar.id,otherId);eq(kept.members.length,1);
  eq((await call('host',`calendars/${otherId}`,'DELETE',{confirmationName:kept.calendar.name,confirm:true})).status,200);
  calendarId=next.calendar.id;
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, and guarded full calendar deletion with storage cleanup.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, guarded full calendar deletion with storage cleanup, and persistent author-only unread badges with race-safe acknowledgements.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

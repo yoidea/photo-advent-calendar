@@ -33,11 +33,14 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
 export function OpeningAnimation(){
   return <div className="unwrapping" role="status" aria-label="開封中"><div className="gift-unwrapping"><Illustration type="gift"/></div>{Array.from({length:22},(_,i)=><i key={i} style={{"--x":`${Math.cos(i)*160}px`,"--y":`${Math.sin(i)*140}px`,"--r":`${i*33}deg`,animationDelay:`${i%4*.1}s`} as React.CSSProperties}/>)}</div>;
 }
-export type ReactionActions={load:(before?:string)=>Promise<Reactions>;react:(kind:ReactionKind,active:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>};
+export type ReactionActions={load:(before?:string)=>Promise<Reactions>;react:(kind:ReactionKind,active:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>;read?:(version:number)=>Promise<void>};
 export function ReceivedReactions({kinds,compact=false,overlay=false}:{kinds:ReactionKind[];compact?:boolean;overlay?:boolean}){
   const options=REACTION_OPTIONS.filter(option=>kinds.includes(option.kind));
   if(!options.length)return null;
   return <div className={`received-reactions ${compact?"compact":""} ${overlay?"reaction-overlay":""}`} aria-label="届いたリアクション">{!compact&&!overlay&&<h3>届いたリアクション</h3>}<div>{options.map((option,i)=><span key={option.kind} className="received-emoji" style={{"--reaction-delay":`${i*80}ms`} as React.CSSProperties} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>;
+}
+export function UnreadFeedbackBadge(){
+  return <span className="unread-feedback-badge" role="img" aria-label="未確認のコメント・リアクション" title="未確認のコメント・リアクション"/>;
 }
 export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
   return <div className="calendar-grid own-photo-grid" aria-busy={loading}>{DAYS.map(day=>{
@@ -48,6 +51,7 @@ export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:
         <div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span></div>
         {!e?.image&&<Plus className="own-photo-add" size={26}/>}
         <div className="day-bottom">{e?.image?<span className="photo-caption">{e.title}</span>:null}</div>
+        {e?.image&&e.unreadFeedback&&<UnreadFeedbackBadge/>}
         {e?.image&&e.partnerOpened&&<span className="own-opening-icon"><OpeningStatus opened={!!e.partnerOpened} compact/></span>}
         {e?.image&&<ReceivedReactions compact overlay kinds={(e.receivedReactions??[]).slice(0,3)}/>}
       </button>
@@ -63,12 +67,23 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
   const [pending,setPending]=useState<ReactionKind[]>([]),[pickerOpen,setPickerOpen]=useState(false),[sent,setSent]=useState(false),[editingComment,setEditingComment]=useState(false);
   const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>()),picker=useRef<HTMLDivElement>(null),reactionTrigger=useRef<HTMLButtonElement>(null);
   const [bursts,setBursts]=useState<{id:number;kind:ReactionKind;delay?:number;x?:number}[]>([]),burstId=useRef(0);
-  const isMine=entry.authorId===viewerId;
+  const isMine=entry.authorId===viewerId,readVersion=useRef(-1);
   useEffect(()=>{
-    let active=true;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);setEditingComment(false);setBursts([]);pendingRef.current.clear();
+    let active=true;readVersion.current=-1;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);setEditingComment(false);setBursts([]);pendingRef.current.clear();
     actions.load().then(d=>{if(active){setData(d);if(isMine)setBursts(REACTION_OPTIONS.filter(o=>d.counts[o.kind]>0).map((o,i)=>({id:++burstId.current,kind:o.kind,delay:i*.09,x:25+(i*11)%55})));}}).catch(e=>{if(active)setError(e.message);});
     return()=>{active=false;};
   },[entry.id,viewerId]);
+  useEffect(()=>{
+    if(!isMine||data?.feedbackVersion===undefined||!actions.read)return;
+    const version=data.feedbackVersion,read=actions.read;
+    const acknowledge=()=>{
+      if(document.visibilityState==="hidden"||readVersion.current>=version)return;
+      readVersion.current=version;
+      void read(version).catch(()=>{readVersion.current=-1;setError("確認状態を保存できませんでした。写真を開き直してください。");});
+    };
+    acknowledge();document.addEventListener("visibilitychange",acknowledge);
+    return()=>document.removeEventListener("visibilitychange",acknowledge);
+  },[entry.id,viewerId,isMine,data?.feedbackVersion]);
   useEffect(()=>{if(!sent)return;const t=setTimeout(()=>setSent(false),2500);return()=>clearTimeout(t);},[sent]);
   useEffect(()=>{if(!pickerOpen)return;const close=(e:PointerEvent)=>{if(!picker.current?.contains(e.target as Node))setPickerOpen(false);};const key=(e:KeyboardEvent)=>{if(e.key==="Escape"){e.preventDefault();e.stopPropagation();setPickerOpen(false);}};document.addEventListener("pointerdown",close);document.addEventListener("keydown",key,true);return()=>{document.removeEventListener("pointerdown",close);document.removeEventListener("keydown",key,true);};},[pickerOpen]);
   const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"更新に失敗しました。");}finally{setBusy(false);}};
@@ -114,8 +129,8 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
 }
 
 export function CalendarLegend(){
-  return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span></div>;
+  return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span><span><span className="unread-feedback-badge" aria-hidden="true"/>未確認の反応</span></div>;
 }
 export function CalendarGuide(){
-  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
+  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクションで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
 }

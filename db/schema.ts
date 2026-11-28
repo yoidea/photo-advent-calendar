@@ -21,3 +21,8 @@ export const photoComments = sqliteTable("photo_comments", {
   body: text("body").notNull(),
   createdAt: integer("created_at").notNull(),
 }, t => [primaryKey({ columns: [t.entryId, t.userId] })]);
+export const calendarDeletionJobs = sqliteTable("calendar_deletion_jobs", {
+  calendarId: text("calendar_id").primaryKey(),
+  ownerId: text("owner_id").notNull().references(() => people.id),
+  createdAt: integer("created_at").notNull(),
+});

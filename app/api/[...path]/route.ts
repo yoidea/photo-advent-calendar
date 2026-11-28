@@ -3,6 +3,7 @@ import { canReadEntry, isReleased, newToken, normalizeEmail, tokenHash } from "@
 import { dateLabel, REACTION_OPTIONS } from "@/lib/advent";
 import type { ReactionKind } from "@/lib/advent";
 import type { CalRow, EntryRow } from "@/lib/server";
+import { cleanDeletedCalendarPhotos } from "@/lib/calendar-deletion";
 export const dynamic = "force-dynamic";
 
 async function handle(request: Request) {
@@ -11,6 +12,7 @@ async function handle(request: Request) {
     if (request.method !== "GET") validateOrigin(request);
     const u = await user(), now = Date.now();
     if (request.method === "GET" && p[0] === "state" && p.length === 1) {
+      await cleanDeletedCalendarPhotos(u.id);
       const cals = await db().prepare(`${CALENDAR_SELECT} JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY g.created_at DESC`).bind(u.id).all<CalRow>();
       const selected = url.searchParams.get("calendar"), c = selected ? await calendar(selected, u.id) : cals.results[0] ?? null;
       if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
@@ -38,6 +40,29 @@ async function handle(request: Request) {
       if(typeof body.name!=="string"||body.name.trim().length>100)fail(400,"カレンダー名は100文字以内で入力してください。");
       const name=(body.name as string).trim()||null;
       await db().prepare("UPDATE calendars SET custom_name=? WHERE id=?").bind(name,c.id).run();
+      return json({ok:true});
+    }
+    if(request.method==="DELETE"&&p[0]==="calendars"&&p.length===2){
+      const c=await calendar(p[1],u.id);
+      if(c.ownerId!==u.id)fail(403,"カレンダーを削除できるのは作成者だけです。");
+      const body=await request.json() as Record<string,unknown>;
+      if(body.confirm!==true||typeof body.confirmationName!=="string"||body.confirmationName!==c.name)fail(400,"削除するカレンダー名を正確に入力し、確認にチェックしてください。");
+      const guard=`EXISTS (SELECT 1 FROM (${CALENDAR_SELECT}) target WHERE target.id=? AND target.ownerId=? AND target.name=?)`;
+      const guarded=(sql:string,...values:unknown[])=>db().prepare(sql+guard).bind(...values,c.id,u.id,body.confirmationName);
+      const statements=[guarded("INSERT OR IGNORE INTO calendar_deletion_jobs (calendar_id,owner_id,created_at) SELECT ?,?,? WHERE ",c.id,u.id,now)];
+      for(const table of ["openings","hearts","comments","photo_reactions","photo_comments"]){
+        statements.push(guarded(`DELETE FROM ${table} WHERE entry_id IN (SELECT id FROM entries WHERE calendar_id=?) AND `,c.id));
+      }
+      statements.push(guarded("DELETE FROM entries WHERE calendar_id=? AND ",c.id));
+      const deletedIndex=statements.length;
+      statements.push(guarded("DELETE FROM calendars WHERE id=? AND ",c.id));
+      // Older groups may contain other calendars; keep their membership and invites.
+      statements.push(db().prepare("DELETE FROM invitations WHERE group_id=? AND NOT EXISTS (SELECT 1 FROM calendars WHERE group_id=?)").bind(c.groupId,c.groupId));
+      statements.push(db().prepare("DELETE FROM members WHERE group_id=? AND NOT EXISTS (SELECT 1 FROM calendars WHERE group_id=?)").bind(c.groupId,c.groupId));
+      statements.push(db().prepare("DELETE FROM groups WHERE id=? AND owner_id=? AND NOT EXISTS (SELECT 1 FROM calendars WHERE group_id=?)").bind(c.groupId,u.id,c.groupId));
+      const result=await db().batch(statements);
+      if(!result[deletedIndex].meta.changes)fail(409,"カレンダー名が変更されました。設定を開き直して確認してください。");
+      await cleanDeletedCalendarPhotos(u.id);
       return json({ok:true});
     }
     if (request.method === "POST" && p[0] === "nickname" && p.length === 1) {

@@ -12,7 +12,7 @@ async function call(user,path,method='GET',body,extra={}){
  const r=await fetch(`${origin}/api/${path}`,{method,headers:{...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
  return {status:r.status,data:(r.headers.get('content-type')||'').includes('json')?await r.json():await r.arrayBuffer(),headers:r.headers};
 }
-function sql(query){writeFileSync('outputs/qa-local.sql',query);const r=spawnSync(process.execPath,['--import','./scripts/sites-env.mjs','./node_modules/wrangler/bin/wrangler.js','d1','execute','DB','--local','--config','dist/server/wrangler.json','--persist-to','.wrangler/state','--file','outputs/qa-local.sql'],{encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr+'\n'+r.stdout);}
+function sql(query){writeFileSync('outputs/qa-local.sql',query);const r=spawnSync(process.execPath,['--import','./scripts/sites-env.mjs','./node_modules/wrangler/bin/wrangler.js','d1','execute','DB','--local','--config','dist/server/wrangler.json','--persist-to','.wrangler/state','--file','outputs/qa-local.sql','--json'],{encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr+'\n'+r.stdout);return JSON.parse(r.stdout)[0].results;}
 const state=async(user='host',id=calendarId)=>(await call(user,`state?calendar=${id}`)).data;
 async function create(nickname='あおい'){const r=await call('host','groups','POST',{nickname,year:2099,name:'Ignored'});eq(r.status,201);const s=await state('host',r.data.id);groups.push(s.calendar.groupId);return s;}
 async function invite(user){const r=await call('host','invitations','POST',{groupId,email:emails[user]});eq(r.status,201);return{id:r.data.id,token:new URL(r.data.url).searchParams.get('invite')};}
@@ -106,9 +106,39 @@ try{
  const a=await invite('viewer'),b=await invite('reader');sql(`UPDATE invitations SET revoked=0 WHERE id='${a.id}';`);
  const joined=await Promise.all([join('viewer',a.token),join('reader',b.token,'ゆう')]);eq(joined.filter(x=>x.status===200).length,1);eq(joined.filter(x=>x.status===409).length,1);eq((await state('host',race.calendar.id)).members.length,2);
  eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photos.splice(0,1);eq((await state()).entries.length,0);
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, and separate calendars.`);
+ // Calendar deletion requires the owner, exact current name, and explicit acknowledgement.
+ const doomed=await create('削除テスト');calendarId=doomed.calendar.id;groupId=doomed.calendar.groupId;
+ const deletionInvite=await invite('viewer');eq((await join('viewer',deletionInvite.token)).status,200);
+ eq((await call('host','entries','POST',form('主催者の写真'))).status,201);let doomedState=await state();const hostPhoto=doomedState.entries[0].id;photos.push(hostPhoto);
+ eq((await call('viewer','entries','POST',form('相手の写真'))).status,201);doomedState=await state();const peerPhoto=doomedState.entries.find(e=>e.authorId===ids.viewer).id;photos.push(peerPhoto);
+ sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
+ await call('viewer',`entries/${hostPhoto}/open`,'POST',{});await call('host',`entries/${peerPhoto}/open`,'POST',{});
+ await call('viewer',`entries/${hostPhoto}/reaction`,'POST',{kind:'heart',active:true});await call('viewer',`entries/${hostPhoto}/reaction`,'POST',{kind:'joy',active:true});await call('viewer',`entries/${hostPhoto}/comments`,'POST',{body:'残していたコメント'});
+ const deletionName=(await state()).calendar.name,deleteBody={confirmationName:deletionName,confirm:true};
+ eq((await call('viewer',`calendars/${calendarId}`,'DELETE',deleteBody)).status,403);
+ eq((await call('outsider',`calendars/${calendarId}`,'DELETE',deleteBody)).status,404);
+ eq((await call('host',`calendars/${calendarId}`,'DELETE',{...deleteBody,confirm:false})).status,400);
+ eq((await call('host',`calendars/${calendarId}`,'DELETE',{...deleteBody,confirmationName:deletionName+'x'})).status,400);
+ eq((await call('host',`calendars/${calendarId}`,'DELETE',deleteBody,{Origin:'https://other.test'})).status,403);
+ eq((await state()).entries.length,2);eq((await call('viewer',`photos/${hostPhoto}`)).status,200);eq((await call('host',`photos/${peerPhoto}`)).status,200);
+ await call('host',`calendars/${calendarId}/name`,'POST',{name:'削除確認用'});
+ eq((await call('host',`calendars/${calendarId}`,'DELETE',deleteBody)).status,400);
+ eq((await call('host',`calendars/${calendarId}`,'DELETE',{confirmationName:'削除確認用',confirm:true})).status,200);
+ eq((await call('host',`state?calendar=${calendarId}`)).status,404);eq((await call('viewer',`state?calendar=${calendarId}`)).status,404);
+ eq((await call('host',`photos/${hostPhoto}`)).status,404);eq((await call('viewer',`photos/${peerPhoto}`)).status,404);eq((await join('viewer',deletionInvite.token)).status,410);
+ const gone=sql(`SELECT (SELECT count(*) FROM entries WHERE calendar_id='${calendarId}') AS entries,(SELECT count(*) FROM groups WHERE id='${groupId}') AS groups,(SELECT count(*) FROM members WHERE group_id='${groupId}') AS members,(SELECT count(*) FROM invitations WHERE group_id='${groupId}') AS invitations,(SELECT count(*) FROM calendar_deletion_jobs WHERE calendar_id='${calendarId}') AS jobs;`)[0];
+ Object.values(gone).forEach(value=>eq(value,0));eq((await call('host',`state?calendar=${next.calendar.id}`)).status,200);
+ for(const id of [hostPhoto,peerPhoto])photos.splice(photos.indexOf(id),1);
+ // Legacy groups with more than one calendar retain the other calendar and its access.
+ const shared=await create('過去の年度'),otherId=crypto.randomUUID();
+ sql(`INSERT INTO calendars (id,group_id,year) VALUES ('${otherId}','${shared.calendar.groupId}',2024);`);
+ eq((await call('host',`calendars/${shared.calendar.id}`,'DELETE',{confirmationName:shared.calendar.name,confirm:true})).status,200);
+ const kept=await state('host',otherId);eq(kept.calendar.id,otherId);eq(kept.members.length,1);
+ eq((await call('host',`calendars/${otherId}`,'DELETE',{confirmationName:kept.calendar.name,confirm:true})).status,200);
+ calendarId=next.calendar.id;
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, and guarded full calendar deletion with storage cleanup.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);
- sql(`DELETE FROM people WHERE id LIKE '${prefix}%';`);
+ sql(`DELETE FROM calendar_deletion_jobs WHERE owner_id LIKE '${prefix}%';DELETE FROM people WHERE id LIKE '${prefix}%';`);
 }

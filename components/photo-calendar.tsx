@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X } from "lucide-react";
+import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X, CheckCheck } from "lucide-react";
 import { dateLabel, isReleased, REACTION_OPTIONS } from "@/lib/advent";
 import type { Entry, Reactions, ReactionKind } from "@/lib/advent";
 import { Illustration } from "./advent-art";
@@ -51,23 +51,22 @@ export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:
         {e?.image&&e.partnerOpened&&<span className="own-opening-icon"><OpeningStatus opened={!!e.partnerOpened} compact/></span>}
         {e?.image&&<ReceivedReactions compact overlay kinds={(e.receivedReactions??[]).slice(0,3)}/>}
       </button>
-      {e&&onEdit&&<button className="icon-btn own-photo-edit" aria-label={`${dateLabel(day)}の写真を編集`} disabled={loading} onClick={()=>onEdit(day)}><Pencil size={15}/></button>}
     </div>;
   })}</div>;
 }
 export function OpeningStatus({opened,compact=false}:{opened:boolean;compact?:boolean}){
   if(!opened)return null;
-  return <span className={`opening-status is-opened ${compact?"is-compact":""}`} aria-label="相手が開封済み" title="相手が開封済み"><span aria-hidden="true">👀</span></span>;
+  return <span className={`opening-status is-opened ${compact?"is-compact":""}`} aria-label="相手が開封済み" title="相手が開封済み"><CheckCheck size={compact?18:21} strokeWidth={1.7} aria-hidden="true"/></span>;
 }
-export function PhotoContent({entry,author,viewerId,year,actions,onSave,onDelete}:{entry:Entry;author:string;viewerId:string;year:number;actions:ReactionActions;onSave?:(changes:PhotoChanges)=>Promise<void>;onDelete?:()=>Promise<void>}){
+export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:Entry;author:string;viewerId:string;year:number;actions:ReactionActions;onSave?:(changes:PhotoChanges)=>Promise<void>}){
   const [data,setData]=useState<Reactions|null>(null),[text,setText]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[deleteId,setDeleteId]=useState("");
   const [pending,setPending]=useState<ReactionKind[]>([]),[pickerOpen,setPickerOpen]=useState(false),[sent,setSent]=useState(false),[editingComment,setEditingComment]=useState(false);
   const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>()),picker=useRef<HTMLDivElement>(null),reactionTrigger=useRef<HTMLButtonElement>(null);
-  const [bursts,setBursts]=useState<{id:number;kind:ReactionKind}[]>([]),burstId=useRef(0);
+  const [bursts,setBursts]=useState<{id:number;kind:ReactionKind;delay?:number;x?:number}[]>([]),burstId=useRef(0);
   const isMine=entry.authorId===viewerId;
   useEffect(()=>{
     let active=true;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);setEditingComment(false);setBursts([]);pendingRef.current.clear();
-    actions.load().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setError(e.message);});
+    actions.load().then(d=>{if(active){setData(d);if(isMine)setBursts(REACTION_OPTIONS.filter(o=>d.counts[o.kind]>0).map((o,i)=>({id:++burstId.current,kind:o.kind,delay:i*.09,x:25+(i*11)%55})));}}).catch(e=>{if(active)setError(e.message);});
     return()=>{active=false;};
   },[entry.id,viewerId]);
   useEffect(()=>{if(!sent)return;const t=setTimeout(()=>setSent(false),2500);return()=>clearTimeout(t);},[sent]);
@@ -93,27 +92,30 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave,onDelete
   });
   const received=REACTION_OPTIONS.filter(option=>(data?.counts[option.kind]??0)>0).map(option=>option.kind);
   const myComment=data?.comments.find(c=>c.userId===viewerId);
+  const burstEffects=<div className="reaction-bursts" aria-hidden="true">{bursts.map(b=><span className="reaction-burst" style={{"--burst-x":`${b.x??50}%`,animationDelay:`${b.delay??0}s`} as React.CSSProperties} key={b.id} onAnimationEnd={()=>setBursts(items=>items.filter(item=>item.id!==b.id))}>{REACTION_OPTIONS.find(o=>o.kind===b.kind)?.emoji}</span>)}</div>;
   return <article className="photo-content">
-    {isMine&&onSave?<OwnPhotoEditor entry={entry} onSave={onSave} onDelete={onDelete} comments={<div className="photo-comments-overlay" aria-label="相手のコメント" role="note" tabIndex={data?.comments.length?0:undefined}>{data?.comments.filter(c=>c.userId!==viewerId).map(c=><p key={`${c.id}:${c.body}`} className="photo-comment-bubble">{c.body}</p>)}</div>} status={<OpeningStatus opened={!!entry.partnerOpened}/>} reactions={<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}/>:<div className="photo-frame"><img src={entry.image} alt={entry.title}/><div className="photo-overlay-title"><span>{dateLabel(entry.day)}</span><h2>{entry.title}</h2>{entry.description&&<p className="photo-overlay-description" tabIndex={0} aria-label="説明文">{entry.description}</p>}</div><div className="reaction-bursts" aria-hidden="true">{bursts.map(b=><span className="reaction-burst" key={b.id} onAnimationEnd={()=>setBursts(items=>items.filter(item=>item.id!==b.id))}>{REACTION_OPTIONS.find(o=>o.kind===b.kind)?.emoji}</span>)}</div>{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
-    {(!isMine||error)&&<div className="photo-content-body">
+    {isMine&&onSave?<OwnPhotoEditor entry={entry} onSave={onSave} status={<OpeningStatus opened={!!entry.partnerOpened}/>} effects={burstEffects}/>:<div className="photo-frame"><img src={entry.image} alt={entry.title}/><span className="photo-date">{dateLabel(entry.day)}</span><div className="photo-overlay-title"><h2>{entry.title}</h2></div>{burstEffects}{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
+    <div className="photo-content-body">
       <div className="reactions">
-        {!isMine&&<div className="reaction-control" ref={picker}><div className="reaction-action-row"><button ref={reactionTrigger} className="icon-btn reaction-trigger" aria-label="リアクションする" title="リアクションする" aria-expanded={pickerOpen} aria-controls="reaction-picker" disabled={!data} onClick={()=>setPickerOpen(!pickerOpen)}><SmilePlus size={25}/></button><div className="sent-reactions" aria-label="送ったリアクション">{REACTION_OPTIONS.filter(option=>data?.selected.includes(option.kind)).map(option=><span key={option.kind} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>{pickerOpen&&<div id="reaction-picker" className="reaction-picker" role="group" aria-label="リアクションを選択">{REACTION_OPTIONS.map(option=>{
-          const active=data?.selected.includes(option.kind)??false;
-          return <button key={option.kind} className={`emotion-button ${active?"selected":""}`} aria-pressed={active} aria-label={`${option.label}のリアクション${active?"を取り消す":"を付ける"}`} title={option.label} disabled={!data||pending.includes(option.kind)} onClick={()=>react(option.kind)}><span className="reaction-emoji" aria-hidden="true">{option.emoji}</span></button>;
-        })}</div>}</div>}
+        {isMine&&<ReceivedReactions compact kinds={data?received:entry.receivedReactions??[]}/>}
+        {!isMine&&<div className="sent-reactions" aria-label="送ったリアクション">{REACTION_OPTIONS.filter(option=>data?.selected.includes(option.kind)).map(option=><span key={option.kind} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div>}
+        {!isMine&&entry.description&&<div className="comment-item author-description"><p>{entry.description}</p></div>}
         {error&&<p className="form-error" role="alert">{error}</p>}
         {data?.nextCursor&&<button className="text-button load-comments" disabled={busy} onClick={()=>run(async()=>{const older=await actions.load(data.nextCursor!);setData(d=>d?{...d,nextCursor:older.nextCursor,comments:[...older.comments,...d.comments]}:older);})}>以前のコメントを表示</button>}
         <div className="comment-list">{data?.comments.map(c=><div className={`comment-item ${c.userId===viewerId?"is-mine":""}`} key={c.id}><div className="message-row"><p>{c.body}</p>{c.userId===viewerId&&!isMine&&<button className="icon-btn small message-edit" aria-label="コメントを編集" disabled={busy} onClick={()=>{setText(c.body);setEditingComment(true);setSent(false);}}><Pencil size={14}/></button>}{c.userId===viewerId&&<button className="icon-btn small message-delete" aria-label="コメントを削除" disabled={busy} onClick={()=>setDeleteId(deleteId===c.id?"":c.id)}><Trash2 size={14}/></button>}</div>{deleteId===c.id&&<div className="delete-confirm"><span>削除しますか？</span><button type="button" disabled={busy} onClick={()=>run(async()=>{await actions.remove(c.id);setDeleteId("");setEditingComment(false);setText("");const next=await actions.load();setData(d=>d?{...d,comments:next.comments,nextCursor:next.nextCursor}:next);})}>削除する</button><button type="button" onClick={()=>setDeleteId("")}>キャンセル</button></div>}</div>)}</div>
         {sent&&<span className="comment-sent" role="status"><Check size={13}/>保存しました</span>}
-        {!isMine&&(!myComment||editingComment)&&<form className="comment-form" onSubmit={e=>{e.preventDefault();saveComment();}}><div className="comment-composer"><textarea ref={input} id="photo-comment" aria-label="コメント" required maxLength={500} rows={1} value={text} onChange={e=>setText(e.target.value)} onFocus={()=>setSent(false)} onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing&&text.trim()){e.preventDefault();saveComment();}}} placeholder={editingComment?"コメントを編集":"コメントを追加"} disabled={busy}/><button className="icon-btn comment-send" aria-label={editingComment?"コメントを保存":"コメントを送信"} title={editingComment?"保存":"送信"} disabled={busy||!data||!text.trim()}><Send size={19}/></button></div>{editingComment&&<button type="button" className="text-button comment-edit-cancel" onClick={()=>{setEditingComment(false);setText("");}}>キャンセル</button>}</form>}
+        {!isMine&&<div className="comment-actions-row">{(!myComment||editingComment)&&<form className="comment-form" onSubmit={e=>{e.preventDefault();saveComment();}}><div className="comment-composer"><textarea ref={input} id="photo-comment" aria-label="コメント" required maxLength={500} rows={1} value={text} onChange={e=>setText(e.target.value)} onFocus={()=>setSent(false)} onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing&&text.trim()){e.preventDefault();saveComment();}}} placeholder={editingComment?"コメントを編集":"コメントを追加"} disabled={busy}/><button className="icon-btn comment-send" aria-label={editingComment?"コメントを保存":"コメントを送信"} title={editingComment?"保存":"送信"} disabled={busy||!data||!text.trim()}><Send size={19}/></button></div>{editingComment&&<button type="button" className="text-button comment-edit-cancel" onClick={()=>{setEditingComment(false);setText("");}}>キャンセル</button>}</form>}<div className="reaction-control" ref={picker}><div className="reaction-action-row"><button ref={reactionTrigger} className="icon-btn reaction-trigger" aria-label="リアクションする" title="リアクションする" aria-expanded={pickerOpen} aria-controls="reaction-picker" disabled={!data} onClick={()=>setPickerOpen(!pickerOpen)}><SmilePlus size={25}/></button></div>{pickerOpen&&<div id="reaction-picker" className="reaction-picker" role="group" aria-label="リアクションを選択">{REACTION_OPTIONS.map(option=>{
+          const active=data?.selected.includes(option.kind)??false;
+          return <button key={option.kind} className={`emotion-button ${active?"selected":""}`} aria-pressed={active} aria-label={`${option.label}のリアクション${active?"を取り消す":"を付ける"}`} title={option.label} disabled={!data||pending.includes(option.kind)} onClick={()=>react(option.kind)}><span className="reaction-emoji" aria-hidden="true">{option.emoji}</span></button>;
+        })}</div>}</div></div>}
       </div>
-    </div>}
+    </div>
   </article>;
 }
 
 export function CalendarLegend(){
-  return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><b aria-hidden="true">👀</b>相手が開封済み</span></div>;
+  return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span></div>;
 }
 export function CalendarGuide(){
-  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。👀は相手が開封した印です。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
+  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
 }

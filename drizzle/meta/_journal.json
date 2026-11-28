@@ -36,6 +36,13 @@
       "when": 1795888209610,
       "tag": "0004_wild_orphan",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795891436375,
+      "tag": "0005_abandoned_inhumans",
+      "breakpoints": true
     }
   ]
 }

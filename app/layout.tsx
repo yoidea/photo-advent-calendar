@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
 export const metadata: Metadata = {
-  title: "Merry Memories | 思い出を贈るアドベントカレンダー",
-  description: "大切な人と、クリスマスまでの24日間に一枚ずつ思い出を贈ろう。招待した人だけのフォトアドベントカレンダー。",
+  title: "写真アドベントカレンダー",
+  description: "招待メンバーで写真を共有するアドベントカレンダー。",
   robots: { index: false, follow: false },
   referrer: "no-referrer",
   icons: { icon: "/favicon.svg", shortcut: "/favicon.svg" },

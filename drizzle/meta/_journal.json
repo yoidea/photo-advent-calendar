@@ -8,6 +8,13 @@
       "when": 1795881745685,
       "tag": "0000_keen_mojo",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795885196103,
+      "tag": "0001_hard_wilson_fisk",
+      "breakpoints": true
     }
   ]
 }

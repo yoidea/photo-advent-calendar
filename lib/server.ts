@@ -23,12 +23,12 @@ export async function calendar(id: string, userId: string) {
   return row;
 }
 export async function owner(groupId: string, userId: string) { const row = await db().prepare("SELECT id FROM groups WHERE id=? AND owner_id=?").bind(groupId, userId).first(); if (!row) fail(403, "主催者のみが操作できます。"); }
-export type EntryRow = { id: string; calendarId: string; authorId: string; day: number; title: string; description: string; objectKey: string; mime: string; updatedAt: number; year: number; opened: number };
+export type EntryRow = { id: string; calendarId: string; authorId: string; day: number; title: string; description: string; objectKey: string; mime: string; updatedAt: number; year: number; opened: number; partnerOpened?: number };
 export async function entry(id: string, userId: string) {
-  const row = await db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,c.year,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id JOIN members m ON m.group_id=c.group_id AND m.user_id=? LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.id=?").bind(userId, userId, id).first<EntryRow>();
+  const row = await db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id JOIN members m ON m.group_id=c.group_id AND m.user_id=? LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.id=?").bind(userId, userId, id).first<EntryRow>();
   if (!row) return fail(404, "思い出が見つからないか、閲覧権限がありません。"); return row;
 }
 export function visibleEntry(e: EntryRow, userId: string, now: number) {
   const mine = e.authorId === userId, visible = canReadEntry(mine, !!e.opened, e.year, e.day, now);
-  return { id: e.id, day: e.day, authorId: e.authorId, isMine: mine, opened: !!e.opened, available: isReleased(e.year, e.day, now), ...(visible ? { title: e.title, description: e.description, image: `/api/photos/${e.id}?v=${e.updatedAt}` } : {}) };
+  return { id: e.id, day: e.day, authorId: e.authorId, isMine: mine, opened: !!e.opened, available: isReleased(e.year, e.day, now), ...(mine?{partnerOpened:!!e.partnerOpened}:{}), ...(visible ? { title: e.title, description: e.description, image: `/api/photos/${e.id}?v=${e.updatedAt}` } : {}) };
 }

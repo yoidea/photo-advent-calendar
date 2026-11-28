@@ -57,14 +57,15 @@ try{
  eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
  eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
  eq((await call('host','entries','POST',form())).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eq((await call('host',`photos/${photoId}`)).status,200);
- const future=(await state('viewer')).entries[0];eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);
+ eq(s.entries[0].partnerOpened,false);eq((await call('host',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state()).entries[0].partnerOpened,false);
+ const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);
  eq((await call('viewer',`photos/${photoId}`)).status,403);eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
  eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);eq((await reaction('viewer','joy')).status,403);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'非公開'})).status,403);
  eq((await call('outsider',`photos/${photoId}`)).status,404);eq((await reaction('outsider','joy')).status,404);eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
  eq((await call('host','entries','POST',form('更新した写真'))).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].id,photoId);
  sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
  eq((await state('viewer')).entries[0].available,true);eq((await state('viewer')).entries[0].title,undefined);eq((await reaction('viewer','joy')).status,403);
- eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');
+ eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');eq((await state()).entries[0].partnerOpened,true);
  const image=await call('viewer',`photos/${photoId}`);eq(image.status,200);assert(image.headers.get('cache-control').includes('no-store'));checks++;
  eq((await reaction('host','joy')).status,400);eq((await reaction('viewer','invalid')).status,400);eq((await reaction('viewer','joy','yes')).status,400);
  // Existing hearts remain available and are toggled by both API versions.
@@ -77,19 +78,25 @@ try{
  }
  let r=await reactions();eq(r.selected.length,8);eq(Object.keys(r.counts).length,8);eq((await reactions('host')).counts.joy,1);eq((await reactions('host')).selected.length,0);
  eq((await reaction('viewer','joy',false)).status,200);r=await reactions();eq(r.counts.joy,0);eq(r.counts.laugh,1);eq(r.selected.length,7);
- // Both historical comment stores remain readable; all new messages append.
- sql(`INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old1','${photoId}','${ids.viewer}','古いコメント',1000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old2','${photoId}','${ids.viewer}','最後の旧コメント',2000);INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_single','${photoId}','${ids.viewer}','以前の1件コメント',3000);`);
- r=await reactions();eq(r.comments.length,3);eq(r.comments[2].body,'以前の1件コメント');
+ // Keep only the recipient's latest visible comment; edits keep one slot.
+ sql(`INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old1','${photoId}','${ids.viewer}','古いコメント',1000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old2','${photoId}','${ids.viewer}','最後の旧コメント',2000);INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_single','${photoId}','${ids.viewer}','以前の1件コメント',3000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_author_old','${photoId}','${ids.host}','以前の投稿者コメント',4000);`);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'以前の1件コメント');
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'素敵な写真！'})).status,201);
- r=await reactions();eq(r.comments.length,4);const firstMessage=r.comments.find(c=>c.body==='素敵な写真！');eq(firstMessage.name,'はる');const commentId=firstMessage.id;
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'素敵な写真！');eq(r.comments[0].name,'はる');const commentId=r.comments[0].id;
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'やっぱり大好きな写真！'})).status,201);
- r=await reactions();eq(r.comments.length,5);eq(r.comments.some(c=>c.id===commentId),true);eq(r.comments.some(c=>c.body==='やっぱり大好きな写真！'),true);
- const saved=await Promise.all(['追加A','追加B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
- saved.forEach(x=>eq(x.status,201));eq((await reactions()).comments.length,7);
- eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,201);eq((await reactions()).comments.length,8);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].id,commentId);eq(r.comments[0].body,'やっぱり大好きな写真！');
+ const saved=await Promise.all(['更新A','更新B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
+ saved.forEach(x=>eq(x.status,201));r=await reactions();eq(r.comments.length,1);assert(['更新A','更新B'].includes(r.comments[0].body));checks++;
+ eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,400);eq((await reactions()).comments.length,1);
  eq((await call('host',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,403);
- eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);r=await reactions();eq(r.comments.length,7);eq(r.comments.some(c=>c.id===commentId),false);eq(r.comments.some(c=>c.body==='古いコメント'),true);
- eq((await call('viewer',`entries/${photoId}/comments/${prefix}_single`,'DELETE')).status,200);eq((await reactions()).comments.length,6);
+ eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);eq((await reactions()).comments.length,0);
+ // Deleting the latest message must not reveal an older historical message.
+ eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'また残します'})).status,201);r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'また残します');
+ // A photo update replaces the single description and preserves opening status and feedback.
+ const editForm=new FormData();editForm.set('calendarId',calendarId);editForm.set('day','1');editForm.set('title','その場で編集した写真');editForm.set('description','説明文はこれひとつ');
+ eq((await call('host','entries','POST',editForm)).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].description,'説明文はこれひとつ');eq(s.entries[0].partnerOpened,true);eq((await reactions()).comments.length,1);
+ eq((await state('viewer')).entries[0].title,'その場で編集した写真');eq((await state('viewer')).entries[0].description,'説明文はこれひとつ');
+ eq((await call('host','entries','POST',form('写真も変更'))).status,200);eq((await state()).entries[0].partnerOpened,true);eq((await reactions()).comments[0].body,'また残します');
  const ownSummary=(await state()).entries[0].receivedReactions;eq(ownSummary.length,7);eq(ownSummary.includes('joy'),false);eq(ownSummary.includes('heart'),true);
  eq((await state('viewer')).entries[0].receivedReactions,undefined);
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'x'.repeat(501)})).status,400);
@@ -99,7 +106,7 @@ try{
  const a=await invite('viewer'),b=await invite('reader');sql(`UPDATE invitations SET revoked=0 WHERE id='${a.id}';`);
  const joined=await Promise.all([join('viewer',a.token),join('reader',b.token,'ゆう')]);eq(joined.filter(x=>x.status===200).length,1);eq(joined.filter(x=>x.status===409).length,1);eq((await state('host',race.calendar.id)).members.length,2);
  eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photos.splice(0,1);eq((await state()).entries.length,0);
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, multiple comments with concurrent sends and per-message deletion, legacy comments, nicknames, custom calendar names and reset, and separate calendars.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, and separate calendars.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

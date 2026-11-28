@@ -1,0 +1,1 @@
+ALTER TABLE `entries` ADD `recipient_drawing` text DEFAULT 'null' NOT NULL;

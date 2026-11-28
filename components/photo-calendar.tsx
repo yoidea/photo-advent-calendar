@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X, CheckCheck } from "lucide-react";
+import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X, CheckCheck, PenLine } from "lucide-react";
 import { dateLabel, isReleased, REACTION_OPTIONS } from "@/lib/advent";
 import type { Entry, Reactions, ReactionKind } from "@/lib/advent";
 import { Illustration } from "./advent-art";
-import { DrawingOverlay } from "./photo-drawing";
+import type { Drawing } from "@/lib/drawing";
+import { DrawingEditor, DrawingOverlay } from "./photo-drawing";
 import { OwnPhotoEditor } from "./own-photo-editor";
 import type { PhotoChanges } from "./own-photo-editor";
 export const DAYS = Array.from({length:24},(_,i)=>i+1);
@@ -24,7 +25,7 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
     const label=visible?"写真を見る":!available?"公開前":ready?"開封可能":e?"開封済み":"未登録",expanded=selected===day&&!visible;
     return <div key={day} className={`day-tile ${visible?"status-opened":ready?"status-ready":"status-locked"} ${expanded?"expanded":""}`}>
       <button className={`day-card ${COLORS[day-1]} pattern-${i%4} ${visible?"has-photo":""} ${ready?"ready":""}`} onClick={()=>visible?onSelect(day):setSelected(expanded?null:day)} disabled={loading} aria-label={`${dateLabel(day)}、${label}`} aria-expanded={visible?undefined:expanded} aria-controls={expanded?`day-actions-${day}`:undefined}>
-        {visible&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/></>}<span className="card-border"/><div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span>{visible?<Check size={15}/>:ready?<Gift size={16}/>:<LockKeyhole size={14}/>}</div>
+        {visible&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/><DrawingOverlay drawing={e.recipientDrawing} thumbnail/></>}<span className="card-border"/><div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span>{visible?<Check size={15}/>:ready?<Gift size={16}/>:<LockKeyhole size={14}/>}</div>
         {!visible&&<Illustration type={day===24?"gift":MOTIFS[(Math.max(day,1)-1)%8]} className="day-illustration"/>}<div className="day-bottom">{visible?<span className="photo-caption">{e.title}</span>:null}</div>
       </button>
       {expanded&&<div className="day-inline-panel" id={`day-actions-${day}`}>{ready&&e?<button className="inline-open" disabled={loading} onClick={()=>{setSelected(null);onOpen(e);}}><Gift size={18}/>開封</button>:<LockKeyhole className="locked-day-icon" size={30} aria-label={!available?`${dateLabel(day)} 0:00 公開`:"写真は未登録です"}/ >}</div>}
@@ -34,21 +35,21 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
 export function OpeningAnimation(){
   return <div className="unwrapping" role="status" aria-label="開封中"><div className="gift-unwrapping"><Illustration type="gift"/></div>{Array.from({length:22},(_,i)=><i key={i} style={{"--x":`${Math.cos(i)*160}px`,"--y":`${Math.sin(i)*140}px`,"--r":`${i*33}deg`,animationDelay:`${i%4*.1}s`} as React.CSSProperties}/>)}</div>;
 }
-export type ReactionActions={load:(before?:string)=>Promise<Reactions>;react:(kind:ReactionKind,active:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>;read?:(version:number)=>Promise<void>};
+export type ReactionActions={load:(before?:string)=>Promise<Reactions>;react:(kind:ReactionKind,active:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>;read?:(version:number)=>Promise<void>;draw?:(drawing:Drawing|null,photoVersion:string)=>Promise<void>};
 export function ReceivedReactions({kinds,compact=false,overlay=false}:{kinds:ReactionKind[];compact?:boolean;overlay?:boolean}){
   const options=REACTION_OPTIONS.filter(option=>kinds.includes(option.kind));
   if(!options.length)return null;
   return <div className={`received-reactions ${compact?"compact":""} ${overlay?"reaction-overlay":""}`} aria-label="届いたリアクション">{!compact&&!overlay&&<h3>届いたリアクション</h3>}<div>{options.map((option,i)=><span key={option.kind} className="received-emoji" style={{"--reaction-delay":`${i*80}ms`} as React.CSSProperties} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>;
 }
 export function UnreadFeedbackBadge(){
-  return <span className="unread-feedback-badge" role="img" aria-label="未確認のコメント・リアクション" title="未確認のコメント・リアクション"/>;
+  return <span className="unread-feedback-badge" role="img" aria-label="未確認のコメント・リアクション・落書き" title="未確認のコメント・リアクション・落書き"/>;
 }
 export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
   return <div className="calendar-grid own-photo-grid" aria-busy={loading}>{DAYS.map(day=>{
     const e=entries.find(e=>e.day===day);
     return <div className={`day-tile own-photo-tile ${e?.image?"registered":""}`} key={day}>
       <button className={`day-card own-photo-card ${e?.image?"has-photo":""}`} aria-label={e?.image?`${dateLabel(day)}の写真を見る`:`${dateLabel(day)}に写真を登録`} disabled={loading||(!e?.image&&!onEdit)} onClick={()=>e?.image?onView(day):onEdit?.(day)}>
-        {e?.image&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/></>}
+        {e?.image&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/><DrawingOverlay drawing={e.recipientDrawing} thumbnail/></>}
         <div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span></div>
         {!e?.image&&<Plus className="own-photo-add" size={26}/>}
         <div className="day-bottom">{e?.image?<span className="photo-caption">{e.title}</span>:null}</div>
@@ -67,10 +68,11 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
   const [data,setData]=useState<Reactions|null>(null),[text,setText]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[deleteId,setDeleteId]=useState("");
   const [pending,setPending]=useState<ReactionKind[]>([]),[pickerOpen,setPickerOpen]=useState(false),[sent,setSent]=useState(false),[editingComment,setEditingComment]=useState(false);
   const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>()),picker=useRef<HTMLDivElement>(null),reactionTrigger=useRef<HTMLButtonElement>(null);
+  const [drawingSession,setDrawingSession]=useState<{src:string;version:string;drawing:Drawing|null;background:Drawing|null}|null>(null);
   const [bursts,setBursts]=useState<{id:number;kind:ReactionKind;delay?:number;x?:number}[]>([]),burstId=useRef(0);
   const isMine=entry.authorId===viewerId,readVersion=useRef(-1);
   useEffect(()=>{
-    let active=true;readVersion.current=-1;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);setEditingComment(false);setBursts([]);pendingRef.current.clear();
+    let active=true;readVersion.current=-1;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);setEditingComment(false);setBursts([]);setDrawingSession(null);pendingRef.current.clear();
     actions.load().then(d=>{if(active){setData(d);if(isMine)setBursts(REACTION_OPTIONS.filter(o=>d.counts[o.kind]>0).map((o,i)=>({id:++burstId.current,kind:o.kind,delay:i*.09,x:25+(i*11)%55})));}}).catch(e=>{if(active)setError(e.message);});
     return()=>{active=false;};
   },[entry.id,viewerId]);
@@ -106,11 +108,12 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
     setData(d=>d?{...d,comments:next.comments,nextCursor:next.nextCursor}:next);
     setText("");setSent(true);setEditingComment(false);input.current?.blur();
   });
+  const receivedDrawing=isMine&&data?.recipientDrawing!==undefined&&(data.feedbackVersion??0)>=(entry.feedbackVersion??0)?data.recipientDrawing:entry.recipientDrawing;
   const received=REACTION_OPTIONS.filter(option=>(data?.counts[option.kind]??0)>0).map(option=>option.kind);
   const myComment=data?.comments.find(c=>c.userId===viewerId);
   const burstEffects=<div className="reaction-bursts" aria-hidden="true">{bursts.map(b=><span className="reaction-burst" style={{"--burst-x":`${b.x??50}%`,animationDelay:`${b.delay??0}s`} as React.CSSProperties} key={b.id} onAnimationEnd={()=>setBursts(items=>items.filter(item=>item.id!==b.id))}>{REACTION_OPTIONS.find(o=>o.kind===b.kind)?.emoji}</span>)}</div>;
   return <article className="photo-content">
-    {isMine&&onSave?<OwnPhotoEditor entry={entry} onSave={onSave} status={<OpeningStatus opened={!!entry.partnerOpened}/>} effects={burstEffects}/>:<div className="photo-frame"><img src={entry.image} alt={entry.title}/><DrawingOverlay drawing={entry.drawing}/><span className="photo-date">{dateLabel(entry.day)}</span><div className="photo-overlay-title"><h2>{entry.title}</h2></div>{burstEffects}{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
+    {drawingSession?<DrawingEditor src={drawingSession.src} drawing={drawingSession.drawing} backgroundDrawing={drawingSession.background} busy={busy} doneLabel="保存" externalError={error} onCancel={()=>{setDrawingSession(null);setError("");}} onDone={next=>{void run(async()=>{await actions.draw!(next,drawingSession.version);setDrawingSession(null);setSent(true);});}}/>:isMine&&onSave?<OwnPhotoEditor entry={{...entry,recipientDrawing:receivedDrawing}} onSave={onSave} status={<OpeningStatus opened={!!entry.partnerOpened}/>} effects={burstEffects}/>:<div className="photo-frame partner-photo-frame"><img src={entry.image} alt={entry.title}/><DrawingOverlay drawing={entry.drawing}/><DrawingOverlay drawing={entry.recipientDrawing}/><span className="photo-date">{dateLabel(entry.day)}</span><div className="photo-overlay-title"><h2>{entry.title}</h2></div>{burstEffects}{!isMine&&actions.draw&&<button type="button" className="btn photo-draw" disabled={busy||!entry.photoVersion} onClick={()=>{setError("");setPickerOpen(false);setDrawingSession({src:entry.image!,version:entry.photoVersion!,drawing:entry.recipientDrawing??null,background:entry.drawing??null});}}><PenLine size={16}/>落書き</button>}{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
     <div className="photo-content-body">
       <div className="reactions">
         {isMine&&<ReceivedReactions compact kinds={data?received:entry.receivedReactions??[]}/>}
@@ -132,5 +135,5 @@ export function CalendarLegend(){
   return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span><span><span className="unread-feedback-badge" aria-hidden="true"/>未確認の反応</span></div>;
 }
 export function CalendarGuide(){
-  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。「落書き」で白い線を描けます。完了後に保存すると相手にも共有されます。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクションで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
+  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。「落書き」で白い線を描けます。完了後に保存すると相手にも共有されます。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。開封後は相手の写真にも落書きできます。2人の線は重なって表示され、編集できるのは自分の線だけです。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクション・落書きで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
 }

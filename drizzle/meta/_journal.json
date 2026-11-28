@@ -57,6 +57,13 @@
       "when": 1795893090621,
       "tag": "0007_amazing_screwball",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1795893705200,
+      "tag": "0008_magical_flatman",
+      "breakpoints": true
     }
   ]
 }

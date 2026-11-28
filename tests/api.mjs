@@ -7,10 +7,12 @@ const prefix=`qa_${Date.now()}`,who=['host','viewer','reader','outsider'];
 const ids=Object.fromEntries(who.map(k=>[k,prefix+'_'+k])),emails=Object.fromEntries(who.map(k=>[k,prefix+'_'+k+'@advent.test']));
 let checks=0,calendarId,groupId,photoId;const groups=[],photos=[];
 const eq=(a,b)=>{assert.equal(a,b);checks++;};
+// Isolate loopback requests: Wrangler can retain a rejected upload stream on a reused connection.
 async function call(user,path,method='GET',body,extra={}){
  const form=body instanceof FormData;
- const r=await fetch(`${origin}/api/${path}`,{method,headers:{...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
- return {status:r.status,data:(r.headers.get('content-type')||'').includes('json')?await r.json():await r.arrayBuffer(),headers:r.headers};
+ const r=await fetch(`${origin}/api/${path}`,{method,headers:{Connection:"close",...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
+ const data=(r.headers.get('content-type')||'').includes('json')?await r.json():await r.arrayBuffer();if(r.status===503)console.error('Local 503',path,typeof data==='object'&&data instanceof ArrayBuffer?new TextDecoder().decode(data).slice(0,2000):data);
+ return {status:r.status,data,headers:r.headers};
 }
 function sql(query){writeFileSync('outputs/qa-local.sql',query);const r=spawnSync(process.execPath,['--import','./scripts/sites-env.mjs','./node_modules/wrangler/bin/wrangler.js','d1','execute','DB','--local','--config','dist/server/wrangler.json','--persist-to','.wrangler/state','--file','outputs/qa-local.sql','--json'],{encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr+'\n'+r.stdout);return JSON.parse(r.stdout)[0].results;}
 const state=async(user='host',id=calendarId)=>(await call(user,`state?calendar=${id}`)).data;
@@ -61,7 +63,8 @@ try{
  eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
  const firstPhoto=form();firstPhoto.set('drawing',JSON.stringify(sampleDrawing));eq((await call('host','entries','POST',firstPhoto)).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eqDrawing(s.entries[0].drawing,sampleDrawing);eq((await call('host',`photos/${photoId}`)).status,200);
  eq(s.entries[0].partnerOpened,false);eq((await call('host',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state()).entries[0].partnerOpened,false);
- const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);eq(future.drawing,undefined);
+ const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);eq(future.drawing,undefined);eq(future.recipientDrawing,undefined);eq(future.photoVersion,undefined);
+ eq((await call('viewer',`entries/${photoId}/drawing`,'POST',{drawing:sampleDrawing,photoVersion:s.entries[0].photoVersion})).status,403);
  eq((await call('viewer',`photos/${photoId}`)).status,403);eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
  eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);eq((await reaction('viewer','joy')).status,403);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'非公開'})).status,403);
  eq((await call('outsider',`photos/${photoId}`)).status,404);eq((await reaction('outsider','joy')).status,404);eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
@@ -149,6 +152,36 @@ try{
  eq((await acknowledge((await reactions('host')).feedbackVersion)).status,200);eq(await unread(),false);
 
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'x'.repeat(501)})).status,400);
+ // Each participant can update only their layer; both are shared and rendered together.
+ const peerDrawing={width:640,height:420,strokes:[[[.8,.8],[.2,.1]]]};
+ let version=(await state()).entries[0].photoVersion;
+ const draw=(user,drawing,photoVersion=version,extra={})=>call(user,`entries/${photoId}/drawing`,'POST',{drawing,photoVersion,...extra});
+ eq((await draw('outsider',peerDrawing)).status,404);
+ eq((await call(null,`entries/${photoId}/drawing`,'POST',{drawing:peerDrawing,photoVersion:version})).status,401);
+ eq((await call('viewer',`entries/${photoId}/drawing`,'POST',{drawing:peerDrawing,photoVersion:version},{Origin:'https://other.test'})).status,403);
+ eq((await draw('viewer',{width:640,height:420,strokes:[[[2,0]]]})).status,400);
+ eq((await draw('viewer',peerDrawing,'stale')).status,409);
+ eq((await draw('host',sampleDrawing)).status,200);
+ eq((await draw('viewer',peerDrawing,version,{userId:ids.host,layer:'drawing'})).status,200);
+ let layers=(await state()).entries[0];eqDrawing(layers.drawing,sampleDrawing);eqDrawing(layers.recipientDrawing,peerDrawing);
+ const peerLayers=(await state('viewer')).entries[0];eqDrawing(peerLayers.drawing,sampleDrawing);eqDrawing(peerLayers.recipientDrawing,peerDrawing);eq(layers.unreadFeedback,true);
+ const feedbackWithDrawing=await reactions('host');eqDrawing(feedbackWithDrawing.recipientDrawing,peerDrawing);const readLayerVersion=feedbackWithDrawing.feedbackVersion;await acknowledge(readLayerVersion);
+ await draw('viewer',peerDrawing);eq(await unread(),false);eq((await reactions('host')).feedbackVersion,readLayerVersion);
+ // Clearing a layer never clears the other person's work.
+ eq((await draw('host',null)).status,200);layers=(await state()).entries[0];eq(layers.drawing,null);eqDrawing(layers.recipientDrawing,peerDrawing);
+ await draw('host',sampleDrawing);eq((await draw('viewer',null)).status,200);layers=(await state()).entries[0];eqDrawing(layers.drawing,sampleDrawing);eq(layers.recipientDrawing,null);
+ const together=await Promise.all([draw('host',sampleDrawing),draw('viewer',peerDrawing)]);together.forEach(r=>eq(r.status,200));layers=(await state()).entries[0];eqDrawing(layers.drawing,sampleDrawing);eqDrawing(layers.recipientDrawing,peerDrawing);
+ // Normal author edits preserve the other layer and the stable image token.
+ const layerEdit=new FormData();layerEdit.set('calendarId',calendarId);layerEdit.set('day','1');layerEdit.set('title','重なる落書き');layerEdit.set('description','ふたりの線');layerEdit.set('drawing',JSON.stringify(sampleDrawing));layerEdit.set('recipientDrawing','null');
+ eq((await call('host','entries','POST',layerEdit)).status,200);layers=(await state()).entries[0];eq(layers.photoVersion,version);eqDrawing(layers.recipientDrawing,peerDrawing);
+ const oldVersion=version;
+ const replacing=await Promise.all([call('host','entries','POST',form('写真を差し替え')),draw('viewer',peerDrawing,oldVersion)]);eq(replacing[0].status,200);eq([200,409].includes(replacing[1].status),true);
+ layers=(await state()).entries[0];eq(layers.drawing,null);eq(layers.recipientDrawing,null);eq(layers.photoVersion!==oldVersion,true);version=layers.photoVersion;
+ eq((await draw('viewer',peerDrawing,oldVersion)).status,409);eq((await draw('viewer',peerDrawing)).status,200);
+ // Returning the test date to the future hides both drawings and forbids editing again.
+ sql(`UPDATE calendars SET year=2099 WHERE id='${calendarId}';`);
+ eq((await draw('viewer',peerDrawing)).status,403);const hiddenLayers=(await state('viewer')).entries[0];eq(hiddenLayers.drawing,undefined);eq(hiddenLayers.recipientDrawing,undefined);eq(hiddenLayers.photoVersion,undefined);
+ sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
  const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
  // Two outstanding legacy invitations racing for one seat never admit three.
  const race=await create('競合テスト');groupId=race.calendar.groupId;
@@ -185,7 +218,7 @@ try{
  const kept=await state('host',otherId);eq(kept.calendar.id,otherId);eq(kept.members.length,1);
  eq((await call('host',`calendars/${otherId}`,'DELETE',{confirmationName:kept.calendar.name,confirm:true})).status,200);
  calendarId=next.calendar.id;
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, guarded full calendar deletion with storage cleanup, and persistent author-only unread badges with race-safe acknowledgements, and private validated drawings with image replacement and clearing.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, guarded full calendar deletion with storage cleanup, and persistent author-only unread badges with race-safe acknowledgements, and private validated drawings with image replacement and clearing, layered participant drawings, per-layer ownership, unread updates, and stale-photo races.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

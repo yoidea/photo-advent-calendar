@@ -13,7 +13,7 @@ export function DrawingOverlay({drawing,thumbnail=false}:{drawing?:Drawing|null;
   })}</g></svg>;
 }
 
-export function DrawingEditor({src,drawing,onDone,onCancel}:{src:string;drawing?:Drawing|null;onDone:(drawing:Drawing|null)=>void;onCancel:()=>void}) {
+export function DrawingEditor({src,drawing,backgroundDrawing,onDone,onCancel,busy=false,doneLabel="完了",externalError=""}:{src:string;drawing?:Drawing|null;backgroundDrawing?:Drawing|null;onDone:(drawing:Drawing|null)=>void;onCancel:()=>void;busy?:boolean;doneLabel?:string;externalError?:string}) {
   const [size,setSize]=useState<{width:number;height:number}|null>(null),[strokes,setStrokes]=useState<DrawingPoint[][]>(drawing?.strokes??[]),[error,setError]=useState("");
   const strokesRef=useRef(strokes),active=useRef<{pointer:number;before:DrawingPoint[][]}|null>(null),pointCount=useRef(strokes.flat().length);
   const update=(next:DrawingPoint[][])=>{strokesRef.current=next;pointCount.current=next.reduce((sum,s)=>sum+s.length,0);setStrokes(next);};
@@ -28,9 +28,9 @@ export function DrawingEditor({src,drawing,onDone,onCancel}:{src:string;drawing?
     if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
   };
   return <section className="drawing-editor" aria-label="落書きを編集">
-    <p className="drawing-hint">指やマウスで描く</p>
+    <p className="drawing-hint">{backgroundDrawing?"自分の落書きを編集":"指やマウスで描く"}</p>
     <div className="drawing-stage" style={{width:size?`min(100%, calc(var(--drawing-max-height) * ${size.width/size.height}))`:"100%"}} aria-label="落書きキャンバス" onPointerDown={event=>{
-      if(!size||active.current||event.button!==0||!event.isPrimary)return;
+      if(busy||!size||active.current||event.button!==0||!event.isPrimary)return;
       event.preventDefault();
       if(strokesRef.current.length>=DRAWING_MAX_STROKES||pointCount.current>=DRAWING_MAX_POINTS){setError("落書きが多すぎます。元に戻すか全消去してください。");return;}
       setError("");active.current={pointer:event.pointerId,before:strokesRef.current};event.currentTarget.setPointerCapture(event.pointerId);update([...strokesRef.current,[point(event)]]);
@@ -43,14 +43,15 @@ export function DrawingEditor({src,drawing,onDone,onCancel}:{src:string;drawing?
       update([...all.slice(0,-1),[...last,next]]);
     }} onPointerUp={event=>stop(event)} onPointerCancel={event=>stop(event,true)} onLostPointerCapture={event=>{if(active.current?.pointer===event.pointerId){update(active.current.before);active.current=null;}}}>
       <img src={src} alt="落書きする写真" draggable={false} onLoad={event=>{setSize({width:event.currentTarget.naturalWidth,height:event.currentTarget.naturalHeight});}} onError={()=>setError("写真を読み込めませんでした。開き直してください。")}/>
+      <DrawingOverlay drawing={backgroundDrawing}/>
       {size&&<DrawingOverlay drawing={{...size,strokes}}/>}
     </div>
-    {error&&<p className="form-error" role="alert">{error}</p>}
+    {(error||externalError)&&<p className="form-error" role="alert">{error||externalError}</p>}
     <div className="drawing-toolbar">
-      <button type="button" className="btn secondary" disabled={!strokes.length} onClick={()=>{update(strokesRef.current.slice(0,-1));setError("");}}><Undo2 size={18}/><span>元に戻す</span></button>
-      <button type="button" className="btn secondary" disabled={!strokes.length} onClick={()=>{update([]);setError("");}}><Eraser size={18}/><span>全消去</span></button>
-      <button type="button" className="btn secondary" onClick={onCancel}><X size={17}/><span>キャンセル</span></button>
-      <button type="button" className="btn primary" disabled={!size} onClick={()=>onDone(size&&strokes.length?{...size,strokes}:null)}><Check size={18}/><span>完了</span></button>
+      <button type="button" className="btn secondary" disabled={busy||!strokes.length} onClick={()=>{update(strokesRef.current.slice(0,-1));setError("");}}><Undo2 size={18}/><span>元に戻す</span></button>
+      <button type="button" className="btn secondary" disabled={busy||!strokes.length} onClick={()=>{update([]);setError("");}}><Eraser size={18}/><span>全消去</span></button>
+      <button type="button" className="btn secondary" disabled={busy} onClick={onCancel}><X size={17}/><span>キャンセル</span></button>
+      <button type="button" className="btn primary" disabled={busy||!size} onClick={()=>onDone(size&&strokes.length?{...size,strokes}:null)}><Check size={18}/><span>{busy?"保存中…":doneLabel}</span></button>
     </div>
   </section>;
 }

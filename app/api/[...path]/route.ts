@@ -33,6 +33,13 @@ async function handle(request: Request) {
       ]);
       return json({ id }, 201);
     }
+    if (request.method === "POST" && p[0] === "calendars" && p.length === 3 && p[2] === "name") {
+      const c=await calendar(p[1],u.id),body=await request.json() as Record<string,unknown>;
+      if(typeof body.name!=="string"||body.name.trim().length>100)fail(400,"カレンダー名は100文字以内で入力してください。");
+      const name=(body.name as string).trim()||null;
+      await db().prepare("UPDATE calendars SET custom_name=? WHERE id=?").bind(name,c.id).run();
+      return json({ok:true});
+    }
     if (request.method === "POST" && p[0] === "nickname" && p.length === 1) {
       const body=await request.json() as Record<string,unknown>;
       const c=await calendar(field(body.calendarId,"カレンダー",100),u.id);

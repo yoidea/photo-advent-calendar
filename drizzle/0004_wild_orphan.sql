@@ -1,0 +1,1 @@
+ALTER TABLE `calendars` ADD `custom_name` text;

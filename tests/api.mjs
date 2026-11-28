@@ -38,6 +38,22 @@ try{
  s=await state();eq(s.members.length,2);eq(s.calendar.name,`あおいとはるのアドベントカレンダー${s.calendar.year}`);
  eq((await call('reader',`state?calendar=${calendarId}`)).status,404);eq((await call('outsider',`state?calendar=${calendarId}`)).status,404);
  eq((await call('viewer','nickname','POST',{calendarId,nickname:'はるちゃん'})).status,200);eq((await state()).members.find(m=>m.id===ids.viewer).name,'はるちゃん');await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
+ // Both members may rename; clearing the override restores live automatic naming.
+ eq(s.calendar.customName,null);
+ eq((await call('outsider',`calendars/${calendarId}/name`,'POST',{name:'無断変更'})).status,404);
+ eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'  ふたりの冬  '})).status,200);
+ s=await state();eq(s.calendar.name,'ふたりの冬');eq(s.calendar.customName,'ふたりの冬');
+ eq((await state('viewer')).calendar.name,'ふたりの冬');
+ eq((await call('viewer','nickname','POST',{calendarId,nickname:'はるちゃん'})).status,200);
+ eq((await state()).calendar.name,'ふたりの冬');
+ eq((await call('viewer',`calendars/${calendarId}/name`,'POST',{name:'新しい名前'})).status,200);
+ eq((await state()).calendars.find(c=>c.id===calendarId).name,'新しい名前');
+ eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'x'.repeat(101)})).status,400);
+ eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:123})).status,400);
+ eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'CSRF'},{Origin:'https://other.test'})).status,403);
+ eq((await call('viewer',`calendars/${calendarId}/name`,'POST',{name:'  '})).status,200);
+ s=await state();eq(s.calendar.customName,null);eq(s.calendar.name,`あおいとはるちゃんのアドベントカレンダー${s.calendar.year}`);
+ await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
  eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
  eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
  eq((await call('host','entries','POST',form())).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eq((await call('host',`photos/${photoId}`)).status,200);
@@ -83,7 +99,7 @@ try{
  const a=await invite('viewer'),b=await invite('reader');sql(`UPDATE invitations SET revoked=0 WHERE id='${a.id}';`);
  const joined=await Promise.all([join('viewer',a.token),join('reader',b.token,'ゆう')]);eq(joined.filter(x=>x.status===200).length,1);eq(joined.filter(x=>x.status===409).length,1);eq((await state('host',race.calendar.id)).members.length,2);
  eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photos.splice(0,1);eq((await state()).entries.length,0);
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, multiple comments with concurrent sends and per-message deletion, legacy comments, nicknames, and separate calendars.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, multiple comments with concurrent sends and per-message deletion, legacy comments, nicknames, custom calendar names and reset, and separate calendars.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

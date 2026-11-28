@@ -15,8 +15,8 @@ export async function user() {
   return { id: u.userId, email: normalizeEmail(u.email), name: u.fullName || u.email.split("@")[0] };
 }
 export function field(value: unknown, name: string, max: number) { if (typeof value !== "string" || !value.trim() || value.trim().length > max) return fail(400, `${name}を${max}文字以内で入力してください。`); return value.trim(); }
-export type CalRow = { id: string; groupId: string; year: number; name: string; ownerId: string };
-export const CALENDAR_SELECT = "SELECT c.id,c.group_id AS groupId,c.year,g.owner_id AS ownerId,(SELECT group_concat(label,'と') FROM (SELECT coalesce(nullif(mn.nickname,''),pn.name) AS label FROM members mn JOIN people pn ON pn.id=mn.user_id WHERE mn.group_id=g.id ORDER BY mn.joined_at,mn.user_id)) || 'のアドベントカレンダー' || c.year AS name FROM calendars c JOIN groups g ON g.id=c.group_id";
+export type CalRow = { id: string; groupId: string; year: number; name: string; customName: string | null; ownerId: string };
+export const CALENDAR_SELECT = "SELECT c.id,c.group_id AS groupId,c.year,g.owner_id AS ownerId,c.custom_name AS customName,coalesce(nullif(c.custom_name,''),(SELECT group_concat(label,'と') FROM (SELECT coalesce(nullif(mn.nickname,''),pn.name) AS label FROM members mn JOIN people pn ON pn.id=mn.user_id WHERE mn.group_id=g.id ORDER BY mn.joined_at,mn.user_id)) || 'のアドベントカレンダー' || c.year) AS name FROM calendars c JOIN groups g ON g.id=c.group_id";
 export async function calendar(id: string, userId: string) {
   const row = await db().prepare(`${CALENDAR_SELECT} JOIN members m ON m.group_id=g.id WHERE c.id=? AND m.user_id=?`).bind(id, userId).first<CalRow>();
   if (!row) return fail(404, "カレンダーが見つからないか、参加権限がありません。");

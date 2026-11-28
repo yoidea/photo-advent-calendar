@@ -8,3 +8,16 @@ export const openings = sqliteTable("openings", { entryId: text("entry_id").notN
 export const invitations = sqliteTable("invitations", { id: text("id").primaryKey(), groupId: text("group_id").notNull().references(() => groups.id), email: text("email").notNull(), tokenHash: text("token_hash").notNull().unique(), expiresAt: integer("expires_at").notNull(), createdAt: integer("created_at").notNull(), usedBy: text("used_by"), revoked: integer("revoked").notNull().default(0) });
 export const hearts = sqliteTable("hearts", { entryId: text("entry_id").notNull().references(() => entries.id, { onDelete: "cascade" }), userId: text("user_id").notNull().references(() => people.id), createdAt: integer("created_at").notNull() }, t => [primaryKey({ columns: [t.entryId, t.userId] })]);
 export const comments = sqliteTable("comments", { id: text("id").primaryKey(), entryId: text("entry_id").notNull().references(() => entries.id, { onDelete: "cascade" }), userId: text("user_id").notNull().references(() => people.id), body: text("body").notNull(), createdAt: integer("created_at").notNull() });
+export const photoReactions = sqliteTable("photo_reactions", {
+  entryId: text("entry_id").notNull().references(() => entries.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => people.id),
+  kind: text("kind").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, t => [primaryKey({ columns: [t.entryId, t.userId, t.kind] })]);
+export const photoComments = sqliteTable("photo_comments", {
+  id: text("id").notNull().unique(),
+  entryId: text("entry_id").notNull().references(() => entries.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => people.id),
+  body: text("body").notNull(),
+  createdAt: integer("created_at").notNull(),
+}, t => [primaryKey({ columns: [t.entryId, t.userId] })]);

@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Check, Gift, Heart, LockKeyhole, MessageCircle, Plus, Send, Trash2, X } from "lucide-react";
-import { dateLabel, isReleased } from "@/lib/advent";
-import type { Entry, Reactions } from "@/lib/advent";
+import { Check, Gift, LockKeyhole, Plus, Send, Trash2, X } from "lucide-react";
+import { dateLabel, isReleased, REACTION_OPTIONS } from "@/lib/advent";
+import type { Entry, Reactions, ReactionKind } from "@/lib/advent";
 import { Illustration } from "./advent-art";
 export const DAYS = Array.from({length:24},(_,i)=>i+1);
 const COLORS=["paper","berry","pine","paper","pine","berry","pine","paper","berry","pine","paper","berry","berry","pine","paper","berry","pine","paper","paper","berry","pine","paper","berry","gold"];
@@ -25,17 +25,42 @@ export function CalendarGrid({entries,year,now,editable=false,onSelect,days=DAYS
 export function OpeningAnimation(){
   return <div className="unwrapping" role="status" aria-label="開封中"><div className="gift-unwrapping"><Illustration type="gift"/></div>{Array.from({length:22},(_,i)=><i key={i} style={{"--x":`${Math.cos(i)*160}px`,"--y":`${Math.sin(i)*140}px`,"--r":`${i*33}deg`,animationDelay:`${i%4*.1}s`} as React.CSSProperties}/>)}</div>;
 }
-export type ReactionActions={load:(before?:string)=>Promise<Reactions>;heart:(liked:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>};
+export type ReactionActions={load:(before?:string)=>Promise<Reactions>;react:(kind:ReactionKind,active:boolean)=>Promise<void>;comment:(body:string)=>Promise<void>;remove:(id:string)=>Promise<void>};
 export function PhotoContent({entry,author,viewerId,year,actions}:{entry:Entry;author:string;viewerId:string;year:number;actions:ReactionActions}){
   const [data,setData]=useState<Reactions|null>(null),[text,setText]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[deleteId,setDeleteId]=useState("");
-  useEffect(()=>{let active=true;setData(null);setText("");setError("");actions.load().then(d=>{if(active)setData(d);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[entry.id,viewerId]);
+  const [pending,setPending]=useState<ReactionKind[]>([]);
+  const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>());
+  const ownComment=data?.comments.find(c=>c.userId===viewerId);
+  useEffect(()=>{
+    let active=true;setData(null);setText("");setError("");setPending([]);pendingRef.current.clear();
+    actions.load().then(d=>{if(active){setData(d);setText(d.comments.find(c=>c.userId===viewerId)?.body??"");}}).catch(e=>{if(active)setError(e.message);});
+    return()=>{active=false;};
+  },[entry.id,viewerId]);
   const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"更新に失敗しました。");}finally{setBusy(false);}};
-  const refresh=async()=>setData(await actions.load());
+  const react=async(kind:ReactionKind)=>{
+    if(!data||pendingRef.current.has(kind)||entry.authorId===viewerId)return;
+    const wasActive=data.selected.includes(kind),nextActive=!wasActive;
+    pendingRef.current.add(kind);setPending([...pendingRef.current]);setError("");
+    const apply=(d:Reactions,active:boolean,delta:number):Reactions=>({...d,counts:{...d.counts,[kind]:Math.max(0,d.counts[kind]+delta)},selected:active?[...d.selected.filter(k=>k!==kind),kind]:d.selected.filter(k=>k!==kind)});
+    setData(d=>d?apply(d,nextActive,nextActive?1:-1):d);
+    try{await actions.react(kind,nextActive);}catch(e){setData(d=>d?apply(d,wasActive,wasActive?1:-1):d);setError(e instanceof Error?e.message:"更新に失敗しました。");}
+    finally{pendingRef.current.delete(kind);setPending([...pendingRef.current]);}
+  };
+  const saveComment=()=>run(async()=>{
+    await actions.comment(text);
+    const next=await actions.load();
+    setData(d=>d?{...d,comments:next.comments,nextCursor:next.nextCursor}:next);
+    setText(next.comments.find(c=>c.userId===viewerId)?.body??"");input.current?.blur();
+  });
   return <article className="photo-content"><div className="photo-frame"><img src={entry.image} alt={entry.title}/></div><div className="photo-meta"><span>{author}</span><span>{year}年 {dateLabel(entry.day)}</span></div>{entry.description&&<p className="photo-description">{entry.description}</p>}
-    <div className="reactions"><div className="reaction-toolbar"><button className={`heart-button ${data?.liked?"liked":""}`} aria-pressed={data?.liked??false} aria-label={data?.liked?"ハートを取り消す":"ハートを付ける"} disabled={busy||!data||entry.authorId===viewerId} onClick={()=>run(async()=>{await actions.heart(!data!.liked);await refresh();})}><Heart size={21} fill={data?.liked?"currentColor":"none"}/><span>{data?.heartCount??0}</span></button><span className="comment-label"><MessageCircle size={18}/>コメント</span></div>
+    <div className="reactions"><div className="reaction-toolbar" role="group" aria-label="リアクション">{REACTION_OPTIONS.map(option=>{
+      const active=data?.selected.includes(option.kind)??false;
+      return <button key={option.kind} className={`emotion-button ${active?"selected":""}`} aria-pressed={active} aria-label={`${option.label}のリアクション${active?"を取り消す":"を付ける"}`} title={option.label} disabled={!data||entry.authorId===viewerId||pending.includes(option.kind)} onClick={()=>react(option.kind)}><span className="reaction-emoji" aria-hidden="true">{option.emoji}</span><span>{data?.counts[option.kind]??0}</span></button>;
+    })}</div>
     {error&&<p className="form-error" role="alert">{error}</p>}
-    {data?.nextCursor&&<button className="text-button load-comments" disabled={busy} onClick={()=>run(async()=>{const older=await actions.load(data.nextCursor!);setData({...older,comments:[...older.comments,...data.comments]});})}>以前のコメントを表示</button>}
-    <div className="comment-list">{data?.comments.map(c=><div className="comment-item" key={c.id}><div className="comment-heading"><span>{c.name}</span><time dateTime={new Date(c.createdAt).toISOString()}>{new Date(c.createdAt).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>{c.userId===viewerId&&<button className="icon-btn small" aria-label="コメントを削除" disabled={busy} onClick={()=>setDeleteId(deleteId===c.id?"":c.id)}><Trash2 size={14}/></button>}</div><p>{c.body}</p>{deleteId===c.id&&<div className="delete-confirm"><span>削除しますか？</span><button disabled={busy} onClick={()=>run(async()=>{await actions.remove(c.id);setDeleteId("");await refresh();})}>削除する</button><button onClick={()=>setDeleteId("")}>キャンセル</button></div>}</div>)}</div>
-    <form className="comment-form" onSubmit={e=>{e.preventDefault();run(async()=>{await actions.comment(text);setText("");await refresh();});}}><label htmlFor="photo-comment">コメントを入力</label><textarea id="photo-comment" required maxLength={500} rows={2} value={text} onChange={e=>setText(e.target.value)} placeholder="コメント" disabled={busy}/><button className="btn primary" disabled={busy||!data||!text.trim()}><Send size={15}/>投稿する</button></form></div>
+    {data?.nextCursor&&<button className="text-button load-comments" disabled={busy} onClick={()=>run(async()=>{const older=await actions.load(data.nextCursor!);setData(d=>d?{...d,nextCursor:older.nextCursor,comments:[...older.comments,...d.comments]}:older);})}>以前のコメントを表示</button>}
+    <div className="comment-list">{data?.comments.filter(c=>c.userId!==viewerId).map(c=><div className="comment-item" key={c.id}><div className="comment-heading"><span>{c.name}</span><time dateTime={new Date(c.createdAt).toISOString()}>{new Date(c.createdAt).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time></div><p>{c.body}</p></div>)}</div>
+    <form className="comment-form" onSubmit={e=>{e.preventDefault();saveComment();}}><div className="comment-input-label"><label htmlFor="photo-comment">{ownComment?"自分のコメント":"コメント"}</label>{ownComment&&<button type="button" className="icon-btn small" aria-label="コメントを削除" disabled={busy} onClick={()=>setDeleteId(deleteId?"":ownComment.id)}><Trash2 size={14}/></button>}</div><div className="comment-composer"><textarea ref={input} id="photo-comment" required maxLength={500} rows={1} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)&&!e.nativeEvent.isComposing&&text.trim()&&text.trim()!==(ownComment?.body??"")){e.preventDefault();saveComment();}}} placeholder="ひとことコメント" disabled={busy}/><button className="icon-btn comment-send" aria-label={ownComment?"コメントを更新":"コメントを送信"} title={ownComment?"更新":"送信"} disabled={busy||!data||!text.trim()||text.trim()===(ownComment?.body??"")}><Send size={19}/></button></div>
+    {deleteId&&ownComment&&<div className="delete-confirm"><span>削除しますか？</span><button type="button" disabled={busy} onClick={()=>run(async()=>{await actions.remove(ownComment.id);setDeleteId("");const next=await actions.load();setData(d=>d?{...d,comments:next.comments,nextCursor:next.nextCursor}:next);setText("");})}>削除する</button><button type="button" onClick={()=>setDeleteId("")}>キャンセル</button></div>}</form></div>
   </article>;
 }

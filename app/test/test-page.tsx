@@ -1,17 +1,19 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, FlaskConical, Gift, RotateCcw } from "lucide-react";
-import type { Entry, PhotoComment, Reactions } from "@/lib/advent";
+import { REACTION_OPTIONS } from "@/lib/advent";
+import type { Entry, PhotoComment, Reactions, ReactionKind } from "@/lib/advent";
 import { Illustration } from "@/components/advent-art";
 import { CalendarGrid, Modal, OpeningAnimation, PhotoContent, DAYS } from "@/components/photo-calendar";
-const PEOPLE=[{id:"sample-a",name:"あおい"},{id:"sample-b",name:"はる"},{id:"sample-c",name:"ゆう"}];
+const PEOPLE=[{id:"sample-a",name:"あおい"},{id:"sample-b",name:"はる"}];
 const PHOTOS=[{title:"冬の海",image:"/samples/sea.svg"},{title:"山の景色",image:"/samples/mountain.svg"},{title:"クリスマスツリー",image:"/samples/tree.svg"}];
 const TEST_NOW=Date.parse("2026-12-24T12:00:00+09:00");
-type Demo={opened:Record<string,boolean>;hearts:Record<string,string[]>;comments:Record<string,PhotoComment[]>};
-const blank=():Demo=>({opened:{},hearts:{},comments:{}});
+type Demo={opened:Record<string,boolean>;reactions:Record<string,Partial<Record<ReactionKind,string[]>>>;comments:Record<string,PhotoComment[]>};
+const blank=():Demo=>({opened:{},reactions:{},comments:{}});
 export default function TestPage(){
-  const [count,setCount]=useState(2),[viewer,setViewer]=useState("sample-a"),[author,setAuthor]=useState("sample-b"),[day,setDay]=useState(1);
-  const [sessions,setSessions]=useState<Record<number,Demo>>({2:blank(),3:blank()}),latest=useRef(sessions);
+  const count=2;
+  const [viewer,setViewer]=useState("sample-a"),[author,setAuthor]=useState("sample-b"),[day,setDay]=useState(1);
+  const [sessions,setSessions]=useState<Record<number,Demo>>({2:blank()}),latest=useRef(sessions);
   const [dialog,setDialog]=useState<"closed"|"photo"|null>(null),[opening,setOpening]=useState(false),[query,setQuery]=useState("");
   const demo=sessions[count],people=PEOPLE.slice(0,count),person=people.find(p=>p.id===author)!;
   useEffect(()=>{const id=new URLSearchParams(location.search).get("calendar");if(id)setQuery(`?calendar=${encodeURIComponent(id)}`);},[]);
@@ -22,14 +24,20 @@ export default function TestPage(){
   const entry=entries.find(e=>e.day===day)!;
   const update=(fn:(d:Demo)=>Demo)=>{const next={...latest.current,[count]:fn(latest.current[count])};latest.current=next;setSessions(next);};
   const open=async()=>{setDialog("photo");setOpening(true);await new Promise(r=>setTimeout(r,1100));update(d=>({...d,opened:{...d.opened,[`${viewer}:${entry.id}`]:true}}));setOpening(false);};
-  const reactions=():Reactions=>{const d=latest.current[count];return {liked:(d.hearts[entry.id]??[]).includes(viewer),heartCount:(d.hearts[entry.id]??[]).length,comments:d.comments[entry.id]??[],nextCursor:null};};
+  const reactions=():Reactions=>{
+    const d=latest.current[count], all=d.reactions[entry.id]??{};
+    return {liked:(all.heart??[]).includes(viewer),heartCount:(all.heart??[]).length,counts:Object.fromEntries(REACTION_OPTIONS.map(option=>[option.kind,(all[option.kind]??[]).length])) as Record<ReactionKind,number>,selected:REACTION_OPTIONS.filter(option=>(all[option.kind]??[]).includes(viewer)).map(option=>option.kind),comments:d.comments[entry.id]??[],nextCursor:null};
+  };
   return <div className="app-shell"><header className="site-header"><a className="brand" aria-label="カレンダーへ戻る" href={`/${query}`}><Illustration type="tree"/></a><nav aria-label="メインメニュー"><a href={`/${query}`}>カレンダー</a><a href={`/register${query}`}>写真を登録</a><a className="active" href={`/test${query}`}>開封テスト</a></nav></header>
     <main className="workspace test-workspace"><div className="page-heading"><div><h1>開封テスト</h1><div className="heading-meta">テスト日：2026年12月24日</div></div><span className="test-badge"><FlaskConical size={15}/>モックデータ</span></div>
-      <div className="test-controls"><fieldset><legend>人数</legend><div className="segmented">{[2,3].map(n=><button key={n} className={count===n?"selected":""} aria-pressed={count===n} onClick={()=>{setCount(n);if(n===2){if(viewer==="sample-c")setViewer("sample-a");if(author==="sample-c")setAuthor("sample-b");}}}>{n}人</button>)}</div></fieldset><label>操作する参加者<div className="select-wrap"><select aria-label="操作する参加者" value={viewer} onChange={e=>setViewer(e.target.value)}>{people.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select><ChevronDown size={15}/></div></label><button className="btn outline" onClick={()=>update(()=>blank())}><RotateCcw size={15}/>テストをリセット</button></div>
-      <div className="section-heading"><h3>表示する写真</h3></div><div className="participant-tabs" role="tablist" aria-label="写真の参加者">{people.map(p=><button key={p.id} role="tab" aria-selected={author===p.id} className={author===p.id?"selected":""} onClick={()=>setAuthor(p.id)}><span className="mini-avatar">{p.name.slice(0,1)}</span>{p.name}{p.id===viewer&&<span className="self-label">自分</span>}</button>)}</div>
+      <div className="test-controls"><label>操作する参加者<div className="select-wrap"><select aria-label="操作する参加者" value={viewer} onChange={e=>setViewer(e.target.value)}>{people.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select><ChevronDown size={15}/></div></label><button className="btn outline" onClick={()=>update(()=>blank())}><RotateCcw size={15}/>テストをリセット</button></div>
+      <div className="section-heading"><h3>表示するカレンダー</h3></div><div className="participant-tabs" role="tablist" aria-label="表示するカレンダー">{people.map(p=><button key={p.id} role="tab" aria-selected={author===p.id} className={author===p.id?"selected":""} onClick={()=>setAuthor(p.id)}><span className="mini-avatar">{p.name.slice(0,1)}</span>{p.name}{p.id===viewer&&<span className="self-label">自分</span>}</button>)}</div>
       <CalendarGrid entries={entries} year={2026} now={TEST_NOW} onSelect={d=>{setDay(d);const e=entries.find(e=>e.day===d)!;setDialog(e.image?"photo":"closed");}}/>
       <section className="opening-matrix"><h3>開封済みの写真数</h3><div className="table-scroll"><table><thead><tr><th>見る人 / 投稿者</th>{people.map(p=><th key={p.id}>{p.name}</th>)}</tr></thead><tbody>{people.map(v=><tr key={v.id}><th>{v.name}</th>{people.map(a=>{const n=DAYS.filter(d=>demo.opened[`${v.id}:${a.id}:${d}`]).length;return <td key={a.id} className={n?"is-open":""}>{v.id===a.id?"自分の写真":`${n} / 24`}</td>;})}</tr>)}</tbody></table></div></section>
     </main>
-    {dialog&&<Modal title={opening?"開封中":entry.title??`12月${day}日 · ${person.name}`} wide={dialog==="photo"} busy={opening} close={()=>setDialog(null)}>{dialog==="closed"?<div className="day-dialog"><Illustration type="gift"/><button className="btn primary full" onClick={open}><Gift size={18}/>開封する</button></div>:opening?<OpeningAnimation/>:<PhotoContent key={`${count}:${viewer}:${entry.id}`} entry={entry} author={person.name} viewerId={viewer} year={2026} actions={{load:async()=>reactions(),heart:async liked=>{update(d=>({...d,hearts:{...d.hearts,[entry.id]:liked?[...(d.hearts[entry.id]??[]).filter(id=>id!==viewer),viewer]:(d.hearts[entry.id]??[]).filter(id=>id!==viewer)}}));},comment:async body=>{update(d=>({...d,comments:{...d.comments,[entry.id]:[...(d.comments[entry.id]??[]),{id:crypto.randomUUID(),userId:viewer,name:PEOPLE.find(p=>p.id===viewer)!.name,body,createdAt:TEST_NOW}]}}));},remove:async id=>{update(d=>({...d,comments:{...d.comments,[entry.id]:(d.comments[entry.id]??[]).filter(c=>c.id!==id||c.userId!==viewer)}}));}}}/>}</Modal>}
+    {dialog&&<Modal title={opening?"開封中":entry.title??`12月${day}日 · ${person.name}`} wide={dialog==="photo"} busy={opening} close={()=>setDialog(null)}>{dialog==="closed"?<div className="day-dialog"><Illustration type="gift"/><button className="btn primary full" onClick={open}><Gift size={18}/>開封する</button></div>:opening?<OpeningAnimation/>:<PhotoContent key={`${count}:${viewer}:${entry.id}`} entry={entry} author={person.name} viewerId={viewer} year={2026} actions={{load:async()=>reactions(),react:async (kind,active)=>{update(d=>{
+      const all=d.reactions[entry.id]??{},others=(all[kind]??[]).filter(id=>id!==viewer);
+      return {...d,reactions:{...d.reactions,[entry.id]:{...all,[kind]:active?[...others,viewer]:others}}};
+    });},comment:async body=>{update(d=>({...d,comments:{...d.comments,[entry.id]:[...(d.comments[entry.id]??[]).filter(c=>c.userId!==viewer),{id:(d.comments[entry.id]??[]).find(c=>c.userId===viewer)?.id??crypto.randomUUID(),userId:viewer,name:PEOPLE.find(p=>p.id===viewer)!.name,body,createdAt:TEST_NOW}]}}));},remove:async id=>{update(d=>({...d,comments:{...d.comments,[entry.id]:(d.comments[entry.id]??[]).filter(c=>c.id!==id||c.userId!==viewer)}}));}}}/>}</Modal>}
   </div>;
 }

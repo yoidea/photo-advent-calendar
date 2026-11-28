@@ -1,6 +1,7 @@
 import { CALENDAR_SELECT, bucket, calendar, db, entry, fail, field, HttpError, json, owner, privateHeaders, user, validateOrigin, visibleEntry } from "@/lib/server";
 import { canReadEntry, isReleased, newToken, normalizeEmail, tokenHash } from "@/lib/advent";
-import { dateLabel } from "@/lib/advent";
+import { dateLabel, REACTION_OPTIONS } from "@/lib/advent";
+import type { ReactionKind } from "@/lib/advent";
 import type { CalRow, EntryRow } from "@/lib/server";
 export const dynamic = "force-dynamic";
 
@@ -41,6 +42,8 @@ async function handle(request: Request) {
     if (request.method === "POST" && p[0] === "invitations" && p.length === 1) {
       const body = await request.json() as Record<string, unknown>, groupId = field(body.groupId, "グループ", 100);
       await owner(groupId, u.id);
+      const seats=await db().prepare("SELECT count(*) AS n FROM members WHERE group_id=?").bind(groupId).first<{n:number}>();
+      if((seats?.n??0)>=2)fail(409,"このカレンダーは2人まで共有できます。");
       const email = normalizeEmail(field(body.email, "メールアドレス", 254));
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, "正しいメールアドレスを入力してください。");
       const exists = await db().prepare("SELECT p.id FROM members m JOIN people p ON p.id=m.user_id WHERE m.group_id=? AND p.email=?").bind(groupId,email).first();
@@ -49,7 +52,7 @@ async function handle(request: Request) {
       if ((count?.n ?? 0) >= 30) fail(429,"本日の招待数の上限に達しました。明日もう一度お試しください。");
       const token = newToken(), id = crypto.randomUUID(), expiresAt = now + 7 * 86400000;
       await db().batch([
-        db().prepare("UPDATE invitations SET revoked=1 WHERE group_id=? AND email=? AND used_by IS NULL").bind(groupId,email),
+        db().prepare("UPDATE invitations SET revoked=1 WHERE group_id=? AND used_by IS NULL").bind(groupId),
         db().prepare("INSERT INTO invitations (id,group_id,email,token_hash,expires_at,created_at,revoked) VALUES (?,?,?,?,?,?,0)").bind(id,groupId,email,await tokenHash(token),expiresAt,now),
       ]);
       return json({ id, url: `${url.origin}/?invite=${token}`, expiresAt }, 201);
@@ -66,12 +69,15 @@ async function handle(request: Request) {
       const inv = await db().prepare("SELECT id,group_id AS groupId,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE token_hash=?").bind(hash).first<{id:string;groupId:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>();
       if (!inv || inv.revoked || inv.expiresAt <= now || (inv.usedBy && inv.usedBy !== u.id)) return fail(410,"この招待は期限切れか無効です。主催者に再発行をお願いしてください。");
       if (inv.email !== u.email) fail(403,"招待先とログイン中のメールアドレスが異なります。招待されたメールアドレスのアカウントでログインしてください。");
+      const membership=await db().prepare("SELECT 1 AS ok FROM members WHERE group_id=? AND user_id=?").bind(inv.groupId,u.id).first();
+      const capacity=await db().prepare("SELECT count(*) AS n FROM members WHERE group_id=?").bind(inv.groupId).first<{n:number}>();
+      if(!membership&&(capacity?.n??0)>=2)fail(409,"このカレンダーにはすでに2人が参加しています。");
       await db().batch([
-        db().prepare("INSERT OR IGNORE INTO members (group_id,user_id,joined_at,nickname) SELECT group_id,?,?,? FROM invitations WHERE id=? AND token_hash=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?)").bind(u.id,now,nickname,inv.id,hash,now,u.email,u.id),
-        db().prepare("UPDATE invitations SET used_by=? WHERE id=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?)").bind(u.id,inv.id,now,u.email,u.id),
+        db().prepare("INSERT OR IGNORE INTO members (group_id,user_id,joined_at,nickname) SELECT group_id,?,?,? FROM invitations WHERE id=? AND token_hash=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?) AND ((SELECT count(*) FROM members WHERE group_id=invitations.group_id)<2 OR EXISTS (SELECT 1 FROM members WHERE group_id=invitations.group_id AND user_id=?))").bind(u.id,now,nickname,inv.id,hash,now,u.email,u.id,u.id),
+        db().prepare("UPDATE invitations SET used_by=? WHERE id=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?) AND EXISTS (SELECT 1 FROM members WHERE group_id=invitations.group_id AND user_id=?)").bind(u.id,inv.id,now,u.email,u.id,u.id),
       ]);
       const m = await db().prepare("SELECT 1 AS ok FROM members WHERE group_id=? AND user_id=?").bind(inv.groupId,u.id).first();
-      if (!m) fail(410,"この招待は無効になりました。");
+      if (!m) fail(409,"参加できませんでした。主催者に参加状況をご確認ください。");
       const c = await db().prepare("SELECT id FROM calendars WHERE group_id=? ORDER BY year DESC LIMIT 1").bind(inv.groupId).first<{id:string}>();
       return json({ id: c!.id });
     }
@@ -113,20 +119,46 @@ async function handle(request: Request) {
       await db().prepare("INSERT OR IGNORE INTO openings (entry_id,user_id,opened_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
       return json(visibleEntry({ ...e, opened:1 },u.id,now));
     }
-    if (p[0] === "entries" && p.length >= 3 && ["reactions","heart","comments"].includes(p[2])) {
+    if (p[0] === "entries" && p.length >= 3 && ["reactions","heart","reaction","comments"].includes(p[2])) {
       const e = await entry(p[1],u.id);
       if (!canReadEntry(e.authorId===u.id,!!e.opened,e.year,e.day,now)) fail(403,"写真を開封してから操作してください。");
       if (request.method === "GET" && p[2] === "reactions" && p.length === 3) {
         const before = url.searchParams.get("before");
         let cursor:{id:string;createdAt:number}|null=null;
-        if(before){cursor=await db().prepare("SELECT id,created_at AS createdAt FROM comments WHERE id=? AND entry_id=?").bind(before,e.id).first();if(!cursor)fail(400,"コメントの位置が無効です。");}
-        const [count,liked,rows]=await Promise.all([
+        if(before){
+          cursor=await db().prepare("SELECT id,created_at AS createdAt FROM (SELECT id,entry_id,created_at FROM photo_comments UNION ALL SELECT id,entry_id,created_at FROM comments) WHERE id=? AND entry_id=? LIMIT 1").bind(before,e.id).first();
+          if(!cursor)fail(400,"コメントの位置が無効です。");
+        }
+        // Old comments remain stored. Show only the latest legacy comment per
+        // person until their unique photo_comments record has been saved.
+        const commentSql="WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at,1 AS current_record FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at,0 AS current_record FROM comments), ranked AS (SELECT *,row_number() OVER (PARTITION BY user_id ORDER BY current_record DESC,created_at DESC,id DESC) AS rank FROM all_comments WHERE entry_id=?) SELECT c.id,c.user_id AS userId,coalesce(nullif(m.nickname,''),p.name) AS name,c.body,c.created_at AS createdAt FROM ranked c JOIN people p ON p.id=c.user_id JOIN entries re ON re.id=c.entry_id JOIN calendars rc ON rc.id=re.calendar_id JOIN members m ON m.group_id=rc.group_id AND m.user_id=c.user_id WHERE c.rank=1";
+        const commentQuery=cursor?db().prepare(commentSql+" AND (c.created_at<? OR (c.created_at=? AND c.id<?)) ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id,cursor.createdAt,cursor.createdAt,cursor.id):db().prepare(commentSql+" ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id);
+        const [count,liked,rows,emotions]=await Promise.all([
           db().prepare("SELECT count(*) AS n FROM hearts WHERE entry_id=?").bind(e.id).first<{n:number}>(),
           db().prepare("SELECT 1 AS ok FROM hearts WHERE entry_id=? AND user_id=?").bind(e.id,u.id).first(),
-          cursor?db().prepare("SELECT c.id,c.user_id AS userId,coalesce(nullif(m.nickname,''),p.name) AS name,c.body,c.created_at AS createdAt FROM comments c JOIN people p ON p.id=c.user_id JOIN entries re ON re.id=c.entry_id JOIN calendars rc ON rc.id=re.calendar_id JOIN members m ON m.group_id=rc.group_id AND m.user_id=c.user_id WHERE c.entry_id=? AND (c.created_at<? OR (c.created_at=? AND c.id<?)) ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id,cursor.createdAt,cursor.createdAt,cursor.id).all():db().prepare("SELECT c.id,c.user_id AS userId,coalesce(nullif(m.nickname,''),p.name) AS name,c.body,c.created_at AS createdAt FROM comments c JOIN people p ON p.id=c.user_id JOIN entries re ON re.id=c.entry_id JOIN calendars rc ON rc.id=re.calendar_id JOIN members m ON m.group_id=rc.group_id AND m.user_id=c.user_id WHERE c.entry_id=? ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id).all(),
+          commentQuery.all(),
+          db().prepare("SELECT kind,count(*) AS n,max(CASE WHEN user_id=? THEN 1 ELSE 0 END) AS selected FROM photo_reactions WHERE entry_id=? GROUP BY kind").bind(u.id,e.id).all<{kind:ReactionKind;n:number;selected:number}>(),
         ]);
+        const counts=Object.fromEntries(REACTION_OPTIONS.map(option=>[option.kind,option.kind==="heart"?count?.n??0:emotions.results.find(r=>r.kind===option.kind)?.n??0]));
+        const selected=REACTION_OPTIONS.filter(option=>option.kind==="heart"?!!liked:!!emotions.results.find(r=>r.kind===option.kind)?.selected).map(option=>option.kind);
         const page=rows.results.slice(0,50);
-        return json({heartCount:count?.n??0,liked:!!liked,comments:page.reverse(),nextCursor:rows.results.length>50?page[0].id:null});
+        return json({heartCount:count?.n??0,liked:!!liked,counts,selected,comments:page.reverse(),nextCursor:rows.results.length>50?page[0].id:null});
+      }
+      if (request.method === "POST" && p[2] === "reaction" && p.length === 3) {
+        if(e.authorId===u.id)fail(400,"自分の写真にはリアクションできません。");
+        const body=await request.json() as {kind?:unknown;active?:unknown};
+        if(typeof body.active!=="boolean" || !REACTION_OPTIONS.some(option=>option.kind===body.kind))fail(400,"リアクションが無効です。");
+        const kind=body.kind as ReactionKind;
+        if(kind==="heart"){
+          // Keep existing hearts and the original heart API compatible.
+          if(body.active)await db().prepare("INSERT OR IGNORE INTO hearts (entry_id,user_id,created_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
+          else await db().prepare("DELETE FROM hearts WHERE entry_id=? AND user_id=?").bind(e.id,u.id).run();
+        }else if(body.active){
+          await db().prepare("INSERT OR IGNORE INTO photo_reactions (entry_id,user_id,kind,created_at) VALUES (?,?,?,?)").bind(e.id,u.id,kind,now).run();
+        }else{
+          await db().prepare("DELETE FROM photo_reactions WHERE entry_id=? AND user_id=? AND kind=?").bind(e.id,u.id,kind).run();
+        }
+        return json({ok:true});
       }
       if (request.method === "POST" && p[2] === "heart" && p.length === 3) {
         if(e.authorId===u.id)fail(400,"自分の写真にハートは付けられません。");
@@ -138,16 +170,16 @@ async function handle(request: Request) {
       }
       if (request.method === "POST" && p[2] === "comments" && p.length === 3) {
         const body=await request.json() as {body?:unknown}, text=field(body.body,"コメント",500);
-        const recent=await db().prepare("SELECT count(*) AS n FROM comments WHERE user_id=? AND created_at>?").bind(u.id,now-60000).first<{n:number}>();
+        const recent=await db().prepare("SELECT count(*) AS n FROM photo_comments WHERE user_id=? AND created_at>?").bind(u.id,now-60000).first<{n:number}>();
         if((recent?.n??0)>=20)fail(429,"少し待ってから投稿してください。");
-        await db().prepare("INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(),e.id,u.id,text,now).run();
+        await db().prepare("INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?) ON CONFLICT(entry_id,user_id) DO UPDATE SET body=excluded.body,created_at=excluded.created_at").bind(crypto.randomUUID(),e.id,u.id,text,now).run();
         return json({ok:true},201);
       }
       if(request.method === "DELETE" && p[2] === "comments" && p.length === 4){
-        const comment=await db().prepare("SELECT user_id AS userId FROM comments WHERE id=? AND entry_id=?").bind(p[3],e.id).first<{userId:string}>();
+        const comment=await db().prepare("SELECT user_id AS userId FROM (SELECT id,entry_id,user_id FROM photo_comments UNION ALL SELECT id,entry_id,user_id FROM comments) WHERE id=? AND entry_id=? LIMIT 1").bind(p[3],e.id).first<{userId:string}>();
         if(!comment)fail(404,"コメントが見つかりません。");
         if(comment!.userId!==u.id)fail(403,"自分のコメントのみ削除できます。");
-        await db().prepare("DELETE FROM comments WHERE id=? AND entry_id=? AND user_id=?").bind(p[3],e.id,u.id).run();
+        await db().batch([db().prepare("DELETE FROM photo_comments WHERE entry_id=? AND user_id=?").bind(e.id,u.id),db().prepare("DELETE FROM comments WHERE entry_id=? AND user_id=?").bind(e.id,u.id)]);
         return json({ok:true});
       }
     }

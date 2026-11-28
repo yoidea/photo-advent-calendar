@@ -1,104 +1,89 @@
-// Runs exclusively against the built Worker on localhost, with synthetic identities.
-// Never point this script at a hosted Site: dispatch owns production authentication.
+// Loopback built-Worker integration checks; never sends synthetic identities to a hosted Site.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-const origin='http://127.0.0.1:8789';
-assert.equal(new URL(origin).hostname,'127.0.0.1');
-const prefix=`qa_${Date.now()}`;
-const ids={host:prefix+'_host',viewer:prefix+'_viewer',reader:prefix+'_reader',outsider:prefix+'_outsider'};
-const emails={host:prefix+'_host@advent.test',viewer:prefix+'_viewer@advent.test',reader:prefix+'_reader@advent.test',outsider:prefix+'_outsider@advent.test'};
-let checks=0,calendarId,groupId,photoId;const cleanupGroups=[];
+const origin='http://127.0.0.1:8789';assert.equal(new URL(origin).hostname,'127.0.0.1');
+const prefix=`qa_${Date.now()}`,who=['host','viewer','reader','outsider'];
+const ids=Object.fromEntries(who.map(k=>[k,prefix+'_'+k])),emails=Object.fromEntries(who.map(k=>[k,prefix+'_'+k+'@advent.test']));
+let checks=0,calendarId,groupId,photoId;const groups=[],photos=[];
 const eq=(a,b)=>{assert.equal(a,b);checks++;};
-async function call(who,path,method='GET',body,extra={}){
-  const form=body instanceof FormData;
-  const r=await fetch(`${origin}/api/${path}`,{method,headers:{...(who?{'oai-authenticated-user-id':ids[who],'oai-authenticated-user-email':emails[who]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
-  const type=r.headers.get('content-type')||'';
-  const data=type.includes('json')?await r.json():await r.arrayBuffer();
-  return {status:r.status,data,headers:r.headers};
+async function call(user,path,method='GET',body,extra={}){
+ const form=body instanceof FormData;
+ const r=await fetch(`${origin}/api/${path}`,{method,headers:{...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
+ return {status:r.status,data:(r.headers.get('content-type')||'').includes('json')?await r.json():await r.arrayBuffer(),headers:r.headers};
 }
-function sql(query){const file='outputs/qa-local.sql';writeFileSync(file,query);const r=spawnSync(process.execPath,['--import','./scripts/sites-env.mjs','./node_modules/wrangler/bin/wrangler.js','d1','execute','DB','--local','--config','dist/server/wrangler.json','--persist-to','.wrangler/state','--file',file],{encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr+'\n'+r.stdout);}
-function form(title='Future private title',day=1,mime='image/png'){
-  const f=new FormData();f.set('calendarId',calendarId);f.set('day',String(day));f.set('title',title);f.set('description','Private description must stay hidden');
-  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7i8AAAAASUVORK5CYII=','base64');
-  f.set('photo',new File([mime==='text/html'?Buffer.from('<svg>invalid</svg>'):bytes],'test.png',{type:mime}));return f;
+function sql(query){writeFileSync('outputs/qa-local.sql',query);const r=spawnSync(process.execPath,['--import','./scripts/sites-env.mjs','./node_modules/wrangler/bin/wrangler.js','d1','execute','DB','--local','--config','dist/server/wrangler.json','--persist-to','.wrangler/state','--file','outputs/qa-local.sql'],{encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr+'\n'+r.stdout);}
+const state=async(user='host',id=calendarId)=>(await call(user,`state?calendar=${id}`)).data;
+async function create(nickname='あおい'){const r=await call('host','groups','POST',{nickname,year:2099,name:'Ignored'});eq(r.status,201);const s=await state('host',r.data.id);groups.push(s.calendar.groupId);return s;}
+async function invite(user){const r=await call('host','invitations','POST',{groupId,email:emails[user]});eq(r.status,201);return{id:r.data.id,token:new URL(r.data.url).searchParams.get('invite')};}
+const join=(user,token,nickname='はる')=>call(user,'join','POST',{token,nickname});
+function form(title='秘密の写真',day=1,mime='image/png'){
+ const f=new FormData();f.set('calendarId',calendarId);f.set('day',String(day));f.set('title',title);f.set('description','非公開の説明');
+ const bytes=mime==='text/html'?Buffer.from('<svg>invalid</svg>'):Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7i8AAAAASUVORK5CYII=','base64');
+ f.set('photo',new File([bytes],'test.png',{type:mime}));return f;
 }
-const invite=async(who)=>{const r=await call('host','invitations','POST',{groupId,email:emails[who]});eq(r.status,201);return {id:r.data.id,token:new URL(r.data.url).searchParams.get('invite')};};
+const reaction=(user,kind,active=true)=>call(user,`entries/${photoId}/reaction`,'POST',{kind,active});
+const reactions=async(user='viewer')=>(await call(user,`entries/${photoId}/reactions`)).data;
 try{
-  eq((await call(null,'state')).status,401);
-  const created=await call('host','groups','POST',{nickname:'あおい',year:2099,name:'Ignored name'});eq(created.status,201);calendarId=created.data.id;
-  let state=(await call('host',`state?calendar=${calendarId}`)).data;groupId=state.calendar.groupId;cleanupGroups.push(groupId);eq(state.members.length,1);eq(state.calendar.year,new Date(Date.now()+9*3600000).getUTCFullYear());eq(state.calendar.name,`あおいのアドベントカレンダー${state.calendar.year}`);
-  const first=await invite('viewer');
-  eq((await call('outsider','join','POST',{token:first.token,nickname:'はる'})).status,403);
-  eq((await call('viewer','join','POST',{token:first.token,nickname:'はる'})).status,200);
-  eq((await call('viewer','join','POST',{token:first.token,nickname:'はる'})).status,200);
-  eq((await call('outsider','join','POST',{token:first.token,nickname:'はる'})).status,410);
-  let second=await invite('reader');eq((await call('host',`invitations/${second.id}`,'DELETE')).status,200);
-  eq((await call('reader','join','POST',{token:second.token,nickname:'ゆう'})).status,410);
-  second=await invite('reader');eq((await call('reader','join','POST',{token:second.token,nickname:'ゆう'})).status,200);
-  eq((await call('outsider',`state?calendar=${calendarId}`)).status,404);
-  state=(await call('host',`state?calendar=${calendarId}`)).data;eq(state.calendar.name,`あおいとはるとゆうのアドベントカレンダー${state.calendar.year}`);
-  eq((await call('viewer','nickname','POST',{calendarId,nickname:'はるちゃん'})).status,200);eq((await call('host',`state?calendar=${calendarId}`)).data.members.find(m=>m.id===ids.viewer).name,'はるちゃん');
-  await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
-  eq((await call('viewer','invitations','POST',{groupId,email:'unapproved@advent.test'})).status,403);
-  eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
-  eq((await call('host','entries','POST',form('Bad day',25))).status,400);
-  eq((await call('host','entries','POST',form('Bad file',1,'text/html'))).status,400);
-  eq((await call('host','entries','POST',form())).status,201);
-  state=(await call('host',`state?calendar=${calendarId}`)).data;
-  photoId=state.entries[0].id;eq(state.entries[0].title,'Future private title');eq(state.entries.length,1);
-  eq((await call('host',`photos/${photoId}`)).status,200);
-  const future=await call('viewer',`state?calendar=${calendarId}`);
-  eq(future.status,200);eq(future.data.entries[0].available,false);eq(future.data.entries[0].title,undefined);eq(future.data.entries[0].description,undefined);eq(future.data.entries[0].image,undefined);eq(future.data.entries[0].objectKey,undefined);
-  assert(!JSON.stringify(future.data).includes('Future private title'));checks++;
-  eq((await call('viewer',`photos/${photoId}`)).status,403);
-  eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);
-  eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:true})).status,403);
-  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'hidden'})).status,403);
-  eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
-  eq((await call('outsider',`photos/${photoId}`)).status,404);
-  eq((await call('outsider',`entries/${photoId}/open`,'POST',{})).status,404);
-  eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
-  eq((await call('host','entries','POST',form('Updated private title'))).status,200);
-  state=(await call('host',`state?calendar=${calendarId}`)).data;eq(state.entries.length,1);eq(state.entries[0].id,photoId);eq(state.entries[0].title,'Updated private title');
-  // Simulate a past season in the local database only. No production clock bypass exists.
-  sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
-  const past=(await call('viewer',`state?calendar=${calendarId}`)).data;
-  eq(past.entries[0].available,true);eq(past.entries[0].opened,false);eq(past.entries[0].image,undefined);eq(past.entries[0].title,undefined);
-  eq((await call('viewer',`photos/${photoId}`)).status,403);
-  const opened=await call('viewer',`entries/${photoId}/open`,'POST',{});eq(opened.status,200);eq(opened.data.title,'Updated private title');eq(opened.data.opened,true);
-  const image=await call('viewer',`photos/${photoId}`);eq(image.status,200);assert(image.headers.get('cache-control').includes('no-store'));checks++;
-  const reader=(await call('reader',`state?calendar=${calendarId}`)).data;eq(reader.entries[0].opened,false);eq(reader.entries[0].title,undefined);eq((await call('reader',`photos/${photoId}`)).status,403);
-  const reloaded=(await call('viewer',`state?calendar=${calendarId}`)).data;eq(reloaded.entries[0].opened,true);eq(reloaded.entries[0].title,'Updated private title');
-  eq((await call('reader',`entries/${photoId}/reactions`)).status,403);
-  eq((await call('outsider',`entries/${photoId}/reactions`)).status,404);
-  eq((await call('host',`entries/${photoId}/heart`,'POST',{liked:true})).status,400);
-  eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:true})).status,200);
-  eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:true})).status,200);
-  let reactions=(await call('viewer',`entries/${photoId}/reactions`)).data;eq(reactions.heartCount,1);eq(reactions.liked,true);
-  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'素敵な写真！'})).status,201);
-  reactions=(await call('host',`entries/${photoId}/reactions`)).data;eq(reactions.comments.length,1);eq(reactions.comments[0].body,'素敵な写真！');eq(reactions.comments[0].name,'はる');
-  const commentId=reactions.comments[0].id;
-  eq((await call('host',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,403);
-  eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);
-  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);
-  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'a'.repeat(501)})).status,400);
-  eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:false})).status,200);
-  eq((await call('viewer',`entries/${photoId}/reactions`)).data.heartCount,0);
-  eq((await call('reader',`entries/${photoId}/open`,'POST',{})).status,200);
-  eq((await call('reader',`entries/${photoId}/heart`,'POST',{liked:true})).status,200);
-  eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:true})).status,200);
-  eq((await call('host',`entries/${photoId}/reactions`)).data.heartCount,2);
-  eq((await call('reader',`entries/${photoId}/comments`,'POST',{body:'私も好きです'})).status,201);
-  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'ありがとう'})).status,201);
-  eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'また行こうね'})).status,201);
-  eq((await call('viewer',`entries/${photoId}/reactions`)).data.comments.length,3);
-  const next=await call('host','groups','POST',{nickname:'別名'});eq(next.status,201);const nextInfo=(await call('host',`state?calendar=${next.data.id}`)).data;cleanupGroups.push(nextInfo.calendar.groupId);eq(nextInfo.members.length,1);eq(nextInfo.calendar.year,new Date(Date.now()+9*3600000).getUTCFullYear());eq((await call('viewer',`state?calendar=${next.data.id}`)).status,404);
-  const nextState=(await call('host',`state?calendar=${next.data.id}`)).data;eq(nextState.entries.length,0);eq(nextState.calendars.length,2);eq((await call('host',`state?calendar=${calendarId}`)).data.entries.length,1);
-  eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photoId=null;eq((await call('viewer',`state?calendar=${calendarId}`)).data.entries.length,0);
-  console.log(`PASS: ${checks} live Worker API checks: login, email-bound/revoked invitations, membership, uploads, pre-date and pre-open secrecy, private image delivery, viewer-specific openings, updates, deletion, and year isolation.`);
+ eq((await call(null,'state')).status,401);
+ let s=await create();calendarId=s.calendar.id;groupId=s.calendar.groupId;
+ eq(s.members.length,1);eq(s.calendar.year,new Date(Date.now()+9*3600000).getUTCFullYear());eq(s.calendar.name,`あおいのアドベントカレンダー${s.calendar.year}`);
+ const first=await invite('viewer');eq((await join('outsider',first.token)).status,403);
+ const replaced=await invite('reader');eq((await join('viewer',first.token)).status,410);
+ eq((await call('host',`invitations/${replaced.id}`,'DELETE')).status,200);eq((await join('reader',replaced.token)).status,410);
+ const current=await invite('viewer');eq((await join('viewer',current.token)).status,200);eq((await join('viewer',current.token)).status,200);
+ eq((await call('host','invitations','POST',{groupId,email:emails.reader})).status,409);
+ // A still-live invitation from an older release cannot add a third member.
+ sql(`UPDATE invitations SET revoked=0 WHERE id='${replaced.id}';`);eq((await join('reader',replaced.token,'ゆう')).status,409);
+ s=await state();eq(s.members.length,2);eq(s.calendar.name,`あおいとはるのアドベントカレンダー${s.calendar.year}`);
+ eq((await call('reader',`state?calendar=${calendarId}`)).status,404);eq((await call('outsider',`state?calendar=${calendarId}`)).status,404);
+ eq((await call('viewer','nickname','POST',{calendarId,nickname:'はるちゃん'})).status,200);eq((await state()).members.find(m=>m.id===ids.viewer).name,'はるちゃん');await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
+ eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
+ eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
+ eq((await call('host','entries','POST',form())).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eq((await call('host',`photos/${photoId}`)).status,200);
+ const future=(await state('viewer')).entries[0];eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);
+ eq((await call('viewer',`photos/${photoId}`)).status,403);eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
+ eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);eq((await reaction('viewer','joy')).status,403);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'非公開'})).status,403);
+ eq((await call('outsider',`photos/${photoId}`)).status,404);eq((await reaction('outsider','joy')).status,404);eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
+ eq((await call('host','entries','POST',form('更新した写真'))).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].id,photoId);
+ sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
+ eq((await state('viewer')).entries[0].available,true);eq((await state('viewer')).entries[0].title,undefined);eq((await reaction('viewer','joy')).status,403);
+ eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');
+ const image=await call('viewer',`photos/${photoId}`);eq(image.status,200);assert(image.headers.get('cache-control').includes('no-store'));checks++;
+ eq((await reaction('host','joy')).status,400);eq((await reaction('viewer','invalid')).status,400);eq((await reaction('viewer','joy','yes')).status,400);
+ // Existing hearts remain available and are toggled by both API versions.
+ eq((await call('viewer',`entries/${photoId}/heart`,'POST',{liked:true})).status,200);eq((await reactions()).counts.heart,1);
+ eq((await reaction('viewer','heart',false)).status,200);eq((await reactions()).heartCount,0);
+ eq((await reaction('viewer','heart')).status,200);eq((await reactions()).liked,true);
+ for(const kind of ['joy','laugh','moved','wow','love','clap','celebrate']){
+  eq((await reaction('viewer',kind)).status,200);eq((await reaction('viewer',kind)).status,200);
+  const r=await reactions();eq(r.counts[kind],1);assert(r.selected.includes(kind));checks++;
+ }
+ let r=await reactions();eq(r.selected.length,8);eq(Object.keys(r.counts).length,8);eq((await reactions('host')).counts.joy,1);eq((await reactions('host')).selected.length,0);
+ eq((await reaction('viewer','joy',false)).status,200);r=await reactions();eq(r.counts.joy,0);eq(r.counts.laugh,1);eq(r.selected.length,7);
+ // Legacy multiple comments are displayed as one, and are preserved in storage.
+ sql(`INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old1','${photoId}','${ids.viewer}','古いコメント',1000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old2','${photoId}','${ids.viewer}','最後の旧コメント',2000);`);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'最後の旧コメント');
+ eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'素敵な写真！'})).status,201);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'素敵な写真！');eq(r.comments[0].name,'はる');const commentId=r.comments[0].id;
+ eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'やっぱり大好きな写真！'})).status,201);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].id,commentId);eq(r.comments[0].body,'やっぱり大好きな写真！');
+ // Concurrent updates are one row, with the latest committed body visible.
+ const saved=await Promise.all(['更新A','更新B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
+ saved.forEach(x=>eq(x.status,201));eq((await reactions()).comments.length,1);
+ eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,201);eq((await reactions()).comments.length,2);
+ eq((await call('host',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,403);
+ eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);r=await reactions();eq(r.comments.length,1);eq(r.comments[0].userId,ids.host);
+ eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'x'.repeat(501)})).status,400);
+ const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
+ // Two outstanding legacy invitations racing for one seat never admit three.
+ const race=await create('競合テスト');groupId=race.calendar.groupId;
+ const a=await invite('viewer'),b=await invite('reader');sql(`UPDATE invitations SET revoked=0 WHERE id='${a.id}';`);
+ const joined=await Promise.all([join('viewer',a.token),join('reader',b.token,'ゆう')]);eq(joined.filter(x=>x.status===200).length,1);eq(joined.filter(x=>x.status===409).length,1);eq((await state('host',race.calendar.id)).members.length,2);
+ eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photos.splice(0,1);eq((await state()).entries.length,0);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, one comment per person with concurrent updates, legacy comments, nicknames, and separate calendars.`);
 }finally{
-  if(photoId)await call('host',`entries/${photoId}`,'DELETE');
-  for(const g of cleanupGroups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);
-  sql(`DELETE FROM people WHERE id LIKE '${prefix}%';`);
+ for(const id of photos)await call('host',`entries/${id}`,'DELETE');
+ for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);
+ sql(`DELETE FROM people WHERE id LIKE '${prefix}%';`);
 }

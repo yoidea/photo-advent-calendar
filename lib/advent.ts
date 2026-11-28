@@ -4,7 +4,18 @@ export type Entry = { id: string; day: number; authorId: string; isMine: boolean
 export type Invitation = { id: string; email: string; expiresAt: number; used: boolean; revoked: boolean };
 export type State = { user: { id: string; name: string; email: string }; calendars: Calendar[]; calendar: Calendar | null; members: Person[]; entries: Entry[]; invitations: Invitation[]; serverNow: number };
 export type PhotoComment = { id: string; userId: string; name: string; body: string; createdAt: number };
-export type Reactions = { liked: boolean; heartCount: number; comments: PhotoComment[]; nextCursor: string | null };
+export const REACTION_OPTIONS = [
+  { kind: "heart", emoji: "❤️", label: "ハート" },
+  { kind: "joy", emoji: "😊", label: "うれしい" },
+  { kind: "laugh", emoji: "😂", label: "笑った" },
+  { kind: "moved", emoji: "🥹", label: "感動" },
+  { kind: "wow", emoji: "😮", label: "びっくり" },
+  { kind: "love", emoji: "😍", label: "大好き" },
+  { kind: "clap", emoji: "👏", label: "拍手" },
+  { kind: "celebrate", emoji: "🎉", label: "お祝い" },
+] as const;
+export type ReactionKind = typeof REACTION_OPTIONS[number]["kind"];
+export type Reactions = { liked: boolean; heartCount: number; counts: Record<ReactionKind, number>; selected: ReactionKind[]; comments: PhotoComment[]; nextCursor: string | null };
 export function releaseAt(year: number, day: number) { return Date.UTC(year, 11, day) - 9 * 60 * 60 * 1000; }
 export function dateLabel(day: number) { return `12月${day}日`; }
 export function isReleased(year: number, day: number, now = Date.now()) { return now >= releaseAt(year, day); }

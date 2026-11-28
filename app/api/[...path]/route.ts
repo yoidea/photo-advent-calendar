@@ -1,0 +1,132 @@
+import { bucket, calendar, db, entry, fail, field, HttpError, json, owner, privateHeaders, user, validateOrigin, visibleEntry, yearField } from "@/lib/server";
+import { canReadEntry, isReleased, newToken, normalizeEmail, tokenHash } from "@/lib/advent";
+import type { CalRow, EntryRow } from "@/lib/server";
+export const dynamic = "force-dynamic";
+
+async function handle(request: Request) {
+  try {
+    const url = new URL(request.url), p = url.pathname.split("/").filter(Boolean).slice(1);
+    if (request.method !== "GET") validateOrigin(request);
+    const u = await user(), now = Date.now();
+    if (request.method === "GET" && p[0] === "state" && p.length === 1) {
+      const cals = await db().prepare("SELECT c.id,c.group_id AS groupId,c.year,g.name,g.owner_id AS ownerId FROM calendars c JOIN groups g ON g.id=c.group_id JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY c.year DESC,g.created_at DESC").bind(u.id).all<CalRow>();
+      const selected = url.searchParams.get("calendar"), c = selected ? await calendar(selected, u.id) : cals.results[0] ?? null;
+      if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
+      const [members, posts, invites] = await Promise.all([
+        db().prepare("SELECT p.id,p.name,CASE WHEN p.id=g.owner_id THEN 'owner' ELSE 'member' END AS role FROM people p JOIN members m ON m.user_id=p.id JOIN groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY m.joined_at,p.id").bind(c.groupId).all(),
+        db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,c.year,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
+        c.ownerId === u.id ? db().prepare("SELECT id,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE group_id=? ORDER BY created_at DESC LIMIT 100").bind(c.groupId).all<{id:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>() : Promise.resolve({ results: [] }),
+      ]);
+      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => visibleEntry(e, u.id, now)), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
+    }
+    if (request.method === "POST" && p[0] === "groups" && p.length === 1) {
+      const body = await request.json() as Record<string, unknown>, name = field(body.name, "カレンダー名", 60), year = yearField(body.year);
+      const groupId = crypto.randomUUID(), id = crypto.randomUUID();
+      await db().batch([
+        db().prepare("INSERT INTO groups (id,name,owner_id,created_at) VALUES (?,?,?,?)").bind(groupId, name, u.id, now),
+        db().prepare("INSERT INTO members (group_id,user_id,joined_at) VALUES (?,?,?)").bind(groupId, u.id, now),
+        db().prepare("INSERT INTO calendars (id,group_id,year) VALUES (?,?,?)").bind(id, groupId, year),
+      ]);
+      return json({ id }, 201);
+    }
+    if (request.method === "POST" && p[0] === "calendars" && p.length === 1) {
+      const body = await request.json() as Record<string, unknown>, groupId = field(body.groupId, "グループ", 100);
+      await owner(groupId, u.id);
+      const year = yearField(body.year), id = crypto.randomUUID();
+      await db().prepare("INSERT INTO calendars (id,group_id,year) VALUES (?,?,?) ON CONFLICT(group_id,year) DO NOTHING").bind(id, groupId, year).run();
+      const created = await db().prepare("SELECT id FROM calendars WHERE group_id=? AND year=?").bind(groupId, year).first<{id:string}>();
+      return json({ id: created!.id }, 201);
+    }
+    if (request.method === "POST" && p[0] === "invitations" && p.length === 1) {
+      const body = await request.json() as Record<string, unknown>, groupId = field(body.groupId, "グループ", 100);
+      await owner(groupId, u.id);
+      const email = normalizeEmail(field(body.email, "メールアドレス", 254));
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, "正しいメールアドレスを入力してください。");
+      const exists = await db().prepare("SELECT p.id FROM members m JOIN people p ON p.id=m.user_id WHERE m.group_id=? AND p.email=?").bind(groupId,email).first();
+      if (exists) fail(409, "この方はすでに参加しています。");
+      const count = await db().prepare("SELECT count(*) AS n FROM invitations WHERE group_id=? AND created_at>?").bind(groupId,now-86400000).first<{n:number}>();
+      if ((count?.n ?? 0) >= 30) fail(429,"本日の招待数の上限に達しました。明日もう一度お試しください。");
+      const token = newToken(), id = crypto.randomUUID(), expiresAt = now + 7 * 86400000;
+      await db().batch([
+        db().prepare("UPDATE invitations SET revoked=1 WHERE group_id=? AND email=? AND used_by IS NULL").bind(groupId,email),
+        db().prepare("INSERT INTO invitations (id,group_id,email,token_hash,expires_at,created_at,revoked) VALUES (?,?,?,?,?,?,0)").bind(id,groupId,email,await tokenHash(token),expiresAt,now),
+      ]);
+      return json({ id, url: `${url.origin}/?invite=${token}`, expiresAt }, 201);
+    }
+    if (request.method === "DELETE" && p[0] === "invitations" && p.length === 2) {
+      const inv = await db().prepare("SELECT group_id AS groupId FROM invitations WHERE id=?").bind(p[1]).first<{groupId:string}>();
+      if (!inv) return fail(404,"招待が見つかりません。");
+      await owner(inv.groupId,u.id);
+      await db().prepare("UPDATE invitations SET revoked=1 WHERE id=?").bind(p[1]).run();
+      return json({ ok: true });
+    }
+    if (request.method === "POST" && p[0] === "join" && p.length === 1) {
+      const body = await request.json() as Record<string,unknown>, token = field(body.token,"招待コード",128), hash = await tokenHash(token);
+      const inv = await db().prepare("SELECT id,group_id AS groupId,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE token_hash=?").bind(hash).first<{id:string;groupId:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>();
+      if (!inv || inv.revoked || inv.expiresAt <= now || (inv.usedBy && inv.usedBy !== u.id)) return fail(410,"この招待は期限切れか無効です。主催者に再発行をお願いしてください。");
+      if (inv.email !== u.email) fail(403,"招待先とログイン中のメールアドレスが異なります。招待されたメールアドレスのアカウントでログインしてください。");
+      await db().batch([
+        db().prepare("INSERT OR IGNORE INTO members (group_id,user_id,joined_at) SELECT group_id,?,? FROM invitations WHERE id=? AND token_hash=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?)").bind(u.id,now,inv.id,hash,now,u.email,u.id),
+        db().prepare("UPDATE invitations SET used_by=? WHERE id=? AND revoked=0 AND expires_at>? AND email=? AND (used_by IS NULL OR used_by=?)").bind(u.id,inv.id,now,u.email,u.id),
+      ]);
+      const m = await db().prepare("SELECT 1 AS ok FROM members WHERE group_id=? AND user_id=?").bind(inv.groupId,u.id).first();
+      if (!m) fail(410,"この招待は無効になりました。");
+      const c = await db().prepare("SELECT id FROM calendars WHERE group_id=? ORDER BY year DESC LIMIT 1").bind(inv.groupId).first<{id:string}>();
+      return json({ id: c!.id });
+    }
+    if (request.method === "POST" && p[0] === "entries" && p.length === 1) {
+      if (Number(request.headers.get("content-length") || 0) > 10 * 1024 * 1024) fail(413,"写真のサイズが大きすぎます。8MB以下の画像を選んでください。");
+      const form = await request.formData(), calendarId = field(form.get("calendarId"),"カレンダー",100);
+      await calendar(calendarId,u.id);
+      const day = Number(form.get("day"));
+      if (!Number.isInteger(day) || day < 1 || day > 24) fail(400,"日付は12月1〜24日から選んでください。");
+      const title = field(form.get("title"),"タイトル",80), rawDescription = form.get("description"), description = typeof rawDescription === "string" ? rawDescription.trim() : "";
+      if (description.length > 2000) fail(400,"説明は2000文字以内で入力してください。");
+      const old = await db().prepare("SELECT id,object_key AS objectKey,mime FROM entries WHERE calendar_id=? AND author_id=? AND day=?").bind(calendarId,u.id,day).first<{id:string;objectKey:string;mime:string}>();
+      const photo = form.get("photo");
+      let objectKey = old?.objectKey, mime = old?.mime, uploaded: string | null = null;
+      if (photo instanceof File && photo.size > 0) {
+        if (photo.size > 8 * 1024 * 1024) fail(413,"写真は8MB以下にしてください。");
+        const bytes = new Uint8Array(await photo.arrayBuffer());
+        const jpeg = bytes[0]===0xff && bytes[1]===0xd8 && bytes[2]===0xff, png = [137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v), webp = new TextDecoder().decode(bytes.slice(0,4))==="RIFF" && new TextDecoder().decode(bytes.slice(8,12))==="WEBP";
+        if (!jpeg && !png && !webp) fail(400,"JPEG・PNG・WebP形式の画像を選んでください。");
+        mime = jpeg ? "image/jpeg" : png ? "image/png" : "image/webp";
+        objectKey = `photos/${calendarId}/${u.id}/${crypto.randomUUID()}`;
+        await bucket().put(objectKey,bytes,{ httpMetadata: { contentType: mime } }); uploaded = objectKey;
+      }
+      if (!objectKey || !mime) return fail(400,"写真を1枚選んでください。");
+      try { await db().prepare("INSERT INTO entries (id,calendar_id,author_id,day,title,description,object_key,mime,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(calendar_id,author_id,day) DO UPDATE SET title=excluded.title,description=excluded.description,object_key=excluded.object_key,mime=excluded.mime,updated_at=excluded.updated_at").bind(old?.id ?? crypto.randomUUID(),calendarId,u.id,day,title,description,objectKey,mime,now).run(); }
+      catch (error) { if (uploaded) await bucket().delete(uploaded); throw error; }
+      if (uploaded && old?.objectKey && old.objectKey!==uploaded) await bucket().delete(old.objectKey).catch(()=>{});
+      return json({ ok: true }, old ? 200 : 201);
+    }
+    if (request.method === "DELETE" && p[0] === "entries" && p.length === 2) {
+      const e = await entry(p[1],u.id);
+      if (e.authorId!==u.id) fail(403,"自分の写真のみ削除できます。");
+      await db().batch([db().prepare("DELETE FROM openings WHERE entry_id=?").bind(e.id),db().prepare("DELETE FROM entries WHERE id=? AND author_id=?").bind(e.id,u.id)]);
+      await bucket().delete(e.objectKey).catch(()=>{}); return json({ ok:true });
+    }
+    if (request.method === "POST" && p[0] === "entries" && p[2] === "open" && p.length === 3) {
+      const e = await entry(p[1],u.id);
+      if (!isReleased(e.year,e.day,now) && e.authorId!==u.id) fail(403,`この思い出は${e.year}年12月${e.day}日 0:00（日本時間）から開封できます。`);
+      await db().prepare("INSERT OR IGNORE INTO openings (entry_id,user_id,opened_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
+      return json(visibleEntry({ ...e, opened:1 },u.id,now));
+    }
+    if (request.method === "GET" && p[0] === "photos" && p.length === 2) {
+      const e = await entry(p[1],u.id);
+      if (!canReadEntry(e.authorId===u.id,!!e.opened,e.year,e.day,now)) fail(403,"この思い出はまだ開封されていません。");
+      const photo = await bucket().get(e.objectKey);
+      if (!photo) return fail(404,"写真が見つかりません。");
+      return new Response(photo.body,{headers:{...privateHeaders,"Content-Type":e.mime,"Content-Disposition":"inline; filename=memory","Cross-Origin-Resource-Policy":"same-origin"}});
+    }
+    return fail(404,"ページが見つかりません。");
+  } catch (error) {
+    if (error instanceof HttpError) return json({ error:error.message },error.status);
+    if (error instanceof SyntaxError) return json({ error:"入力内容を確認してください。" },400);
+    console.error("Advent request failed:",error instanceof Error ? error.message : "Unknown error");
+    return json({error:"処理を完了できませんでした。少し待ってから、もう一度お試しください。"},500);
+  }
+}
+export const GET = handle;
+export const POST = handle;
+export const DELETE = handle;

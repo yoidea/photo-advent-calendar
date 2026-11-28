@@ -38,19 +38,24 @@ export function ReceivedReactions({kinds,compact=false,overlay=false}:{kinds:Rea
   return <div className={`received-reactions ${compact?"compact":""} ${overlay?"reaction-overlay":""}`} aria-label="届いたリアクション">{!compact&&!overlay&&<h3>届いたリアクション</h3>}<div>{options.map((option,i)=><span key={option.kind} className="received-emoji" style={{"--reaction-delay":`${i*80}ms`} as React.CSSProperties} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>;
 }
 export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
-  return <div className="photo-manager-grid" aria-busy={loading}>{DAYS.map(day=>{
+  return <div className="calendar-grid own-photo-grid" aria-busy={loading}>{DAYS.map(day=>{
     const e=entries.find(e=>e.day===day);
-    return <section className={`manage-photo ${e?"registered":""}`} key={day}>
-      <h3>{dateLabel(day)}</h3>
-      {e?.image?<button className="manage-photo-preview" aria-label={`${dateLabel(day)}の写真を見る`} disabled={loading} onClick={()=>onView(day)}><img src={e.image} alt={e.title} loading="lazy"/><ReceivedReactions compact overlay kinds={e.receivedReactions??[]}/></button>:<button className="manage-photo-empty" aria-label={`${dateLabel(day)}に写真を登録`} disabled={loading||!onEdit} onClick={()=>onEdit?.(day)}><Plus size={25}/><span>登録する</span></button>}
-      {e&&<div className="manage-photo-bottom"><span className="manage-photo-title">{e.title}</span>{onEdit&&<button className="manage-photo-edit" aria-label={`${dateLabel(day)}の写真を編集`} disabled={loading} onClick={()=>onEdit(day)}><Pencil size={14}/>編集</button>}</div>}
-    </section>;
+    return <div className={`day-tile own-photo-tile ${e?.image?"registered":""}`} key={day}>
+      <button className={`day-card own-photo-card ${e?.image?"has-photo":""}`} aria-label={e?.image?`${dateLabel(day)}の写真を見る`:`${dateLabel(day)}に写真を登録`} disabled={loading||(!e?.image&&!onEdit)} onClick={()=>e?.image?onView(day):onEdit?.(day)}>
+        {e?.image&&<img className="day-photo" src={e.image} alt={e.title} loading="lazy"/>}
+        <div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span></div>
+        {!e?.image&&<Plus className="own-photo-add" size={26}/>}
+        <div className="day-bottom">{e?.image?<span className="photo-caption">{e.title}</span>:"登録する"}</div>
+        {e?.image&&<ReceivedReactions compact overlay kinds={(e.receivedReactions??[]).slice(0,3)}/>}
+      </button>
+      {e&&onEdit&&<button className="icon-btn own-photo-edit" aria-label={`${dateLabel(day)}の写真を編集`} disabled={loading} onClick={()=>onEdit(day)}><Pencil size={15}/></button>}
+    </div>;
   })}</div>;
 }
 export function PhotoContent({entry,author,viewerId,year,actions,onEdit}:{entry:Entry;author:string;viewerId:string;year:number;actions:ReactionActions;onEdit?:()=>void}){
   const [data,setData]=useState<Reactions|null>(null),[text,setText]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[deleteId,setDeleteId]=useState("");
   const [pending,setPending]=useState<ReactionKind[]>([]),[pickerOpen,setPickerOpen]=useState(false),[sent,setSent]=useState(false);
-  const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>()),picker=useRef<HTMLDivElement>(null);
+  const input=useRef<HTMLTextAreaElement>(null),pendingRef=useRef(new Set<ReactionKind>()),picker=useRef<HTMLDivElement>(null),reactionTrigger=useRef<HTMLButtonElement>(null);
   const isMine=entry.authorId===viewerId;
   useEffect(()=>{
     let active=true;setData(null);setText("");setError("");setPending([]);setPickerOpen(false);setSent(false);pendingRef.current.clear();
@@ -62,6 +67,7 @@ export function PhotoContent({entry,author,viewerId,year,actions,onEdit}:{entry:
   const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError("");try{await fn();}catch(e){setError(e instanceof Error?e.message:"更新に失敗しました。");}finally{setBusy(false);}};
   const react=async(kind:ReactionKind)=>{
     if(!data||pendingRef.current.has(kind)||isMine)return;
+    setPickerOpen(false);reactionTrigger.current?.focus();
     const wasActive=data.selected.includes(kind),nextActive=!wasActive;
     pendingRef.current.add(kind);setPending([...pendingRef.current]);setError("");
     const apply=(d:Reactions,active:boolean,delta:number):Reactions=>({...d,counts:{...d.counts,[kind]:Math.max(0,d.counts[kind]+delta)},selected:active?[...d.selected.filter(k=>k!==kind),kind]:d.selected.filter(k=>k!==kind)});
@@ -81,7 +87,7 @@ export function PhotoContent({entry,author,viewerId,year,actions,onEdit}:{entry:
     <div className="photo-content-body">
       {isMine&&onEdit&&<div className="viewer-actions"><button className="btn secondary" onClick={onEdit}><Pencil size={15}/>写真を編集</button></div>}
       <div className="reactions">
-        {!isMine&&<div className="reaction-control" ref={picker}><div className="reaction-action-row"><button className="icon-btn reaction-trigger" aria-label="リアクションする" title="リアクションする" aria-expanded={pickerOpen} aria-controls="reaction-picker" disabled={!data} onClick={()=>setPickerOpen(!pickerOpen)}><SmilePlus size={25}/></button><div className="sent-reactions" aria-label="送ったリアクション">{REACTION_OPTIONS.filter(option=>data?.selected.includes(option.kind)).map(option=><span key={option.kind} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>{pickerOpen&&<div id="reaction-picker" className="reaction-picker" role="group" aria-label="リアクションを選択">{REACTION_OPTIONS.map(option=>{
+        {!isMine&&<div className="reaction-control" ref={picker}><div className="reaction-action-row"><button ref={reactionTrigger} className="icon-btn reaction-trigger" aria-label="リアクションする" title="リアクションする" aria-expanded={pickerOpen} aria-controls="reaction-picker" disabled={!data} onClick={()=>setPickerOpen(!pickerOpen)}><SmilePlus size={25}/></button><div className="sent-reactions" aria-label="送ったリアクション">{REACTION_OPTIONS.filter(option=>data?.selected.includes(option.kind)).map(option=><span key={option.kind} title={option.label} aria-label={option.label}>{option.emoji}</span>)}</div></div>{pickerOpen&&<div id="reaction-picker" className="reaction-picker" role="group" aria-label="リアクションを選択">{REACTION_OPTIONS.map(option=>{
           const active=data?.selected.includes(option.kind)??false;
           return <button key={option.kind} className={`emotion-button ${active?"selected":""}`} aria-pressed={active} aria-label={`${option.label}のリアクション${active?"を取り消す":"を付ける"}`} title={option.label} disabled={!data||pending.includes(option.kind)} onClick={()=>react(option.kind)}><span className="reaction-emoji" aria-hidden="true">{option.emoji}</span></button>;
         })}</div>}</div>}

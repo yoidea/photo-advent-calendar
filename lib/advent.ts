@@ -1,6 +1,7 @@
+import type { Drawing } from "./drawing";
 export type Person = { id: string; name: string; role: "owner" | "member" };
 export type Calendar = { id: string; groupId: string; year: number; name: string; customName: string | null; ownerId: string };
-export type Entry = { id: string; day: number; authorId: string; isMine: boolean; opened: boolean; available: boolean; title?: string; description?: string; image?: string; receivedReactions?: ReactionKind[]; partnerOpened?: boolean; unreadFeedback?: boolean; feedbackVersion?: number };
+export type Entry = { id: string; day: number; authorId: string; isMine: boolean; opened: boolean; available: boolean; title?: string; description?: string; image?: string; drawing?: Drawing | null; receivedReactions?: ReactionKind[]; partnerOpened?: boolean; unreadFeedback?: boolean; feedbackVersion?: number };
 export type Invitation = { id: string; email: string; expiresAt: number; used: boolean; revoked: boolean };
 export type State = { user: { id: string; name: string; email: string }; calendars: Calendar[]; calendar: Calendar | null; members: Person[]; entries: Entry[]; invitations: Invitation[]; serverNow: number };
 export type PhotoComment = { id: string; userId: string; name: string; body: string; createdAt: number };

@@ -22,6 +22,9 @@ function form(title='秘密の写真',day=1,mime='image/png'){
  const bytes=mime==='text/html'?Buffer.from('<svg>invalid</svg>'):Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7i8AAAAASUVORK5CYII=','base64');
  f.set('photo',new File([bytes],'test.png',{type:mime}));return f;
 }
+const sampleDrawing={width:640,height:420,strokes:[[[.1,.2],[.4,.5],[.8,.3]],[[.6,.7]]]};
+const eqDrawing=(a,b)=>{assert.deepEqual(a,b);checks++;};
+const drawingForm=value=>{const f=new FormData();f.set("calendarId",calendarId);f.set("day","1");f.set("title","更新した写真");f.set("description","落書き付きの写真");f.set("drawing",typeof value==="string"?value:JSON.stringify(value));return f;};
 const reaction=(user,kind,active=true)=>call(user,`entries/${photoId}/reaction`,'POST',{kind,active});
 const reactions=async(user='viewer')=>(await call(user,`entries/${photoId}/reactions`)).data;
 try{
@@ -56,16 +59,28 @@ try{
  await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
  eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
  eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
- eq((await call('host','entries','POST',form())).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eq((await call('host',`photos/${photoId}`)).status,200);
+ const firstPhoto=form();firstPhoto.set('drawing',JSON.stringify(sampleDrawing));eq((await call('host','entries','POST',firstPhoto)).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eqDrawing(s.entries[0].drawing,sampleDrawing);eq((await call('host',`photos/${photoId}`)).status,200);
  eq(s.entries[0].partnerOpened,false);eq((await call('host',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state()).entries[0].partnerOpened,false);
- const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);
+ const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);eq(future.drawing,undefined);
  eq((await call('viewer',`photos/${photoId}`)).status,403);eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
  eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);eq((await reaction('viewer','joy')).status,403);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'非公開'})).status,403);
  eq((await call('outsider',`photos/${photoId}`)).status,404);eq((await reaction('outsider','joy')).status,404);eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
  eq((await call('host','entries','POST',form('更新した写真'))).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].id,photoId);
+ eq(s.entries[0].drawing,null); // Replacing the image clears marks anchored to the old image.
+ for(const bad of ['{', '<svg onload=alert(1)>', {width:640,height:420,strokes:[[[1.1,.2]]]}, {width:0,height:420,strokes:[]}, {width:640,height:420,strokes:Array.from({length:101},()=>[[.1,.2]])}, {width:640,height:420,strokes:[Array.from({length:6001},()=>[.1,.2])]}, 'x'.repeat(150001)]){
+   eq((await call('host','entries','POST',drawingForm(bad))).status,400);
+ }
+ eq((await state()).entries[0].drawing,null);
+ eq((await call('outsider','entries','POST',drawingForm(sampleDrawing))).status,404);
+ eq((await call('viewer','entries','POST',drawingForm(sampleDrawing))).status,400);
+ eq((await call('host','entries','POST',drawingForm(sampleDrawing),{Origin:'https://other.test'})).status,403);
+ eq((await call('host','entries','POST',drawingForm(sampleDrawing))).status,200);eqDrawing((await state()).entries[0].drawing,sampleDrawing);
+ const titleOnly=new FormData();titleOnly.set('calendarId',calendarId);titleOnly.set('day','1');titleOnly.set('title','更新した写真');titleOnly.set('description','落書きを保った説明');
+ eq((await call('host','entries','POST',titleOnly)).status,200);eqDrawing((await state()).entries[0].drawing,sampleDrawing);
+
  sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
  eq((await state('viewer')).entries[0].available,true);eq((await state('viewer')).entries[0].title,undefined);eq((await reaction('viewer','joy')).status,403);
- eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');eq((await state()).entries[0].partnerOpened,true);
+ eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');eqDrawing((await state('viewer')).entries[0].drawing,sampleDrawing);eq((await state()).entries[0].partnerOpened,true);
  const image=await call('viewer',`photos/${photoId}`);eq(image.status,200);assert(image.headers.get('cache-control').includes('no-store'));checks++;
  eq((await reaction('host','joy')).status,400);eq((await reaction('viewer','invalid')).status,400);eq((await reaction('viewer','joy','yes')).status,400);
  // Existing hearts remain available and are toggled by both API versions.
@@ -92,6 +107,9 @@ try{
  eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);eq((await reactions()).comments.length,0);
  // Deleting the latest message must not reveal an older historical message.
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'また残します'})).status,201);r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'また残します');
+ // Removing only the drawing preserves the photo, feedback, and recipient opening.
+ const clearDrawing=drawingForm(null);eq((await call('host','entries','POST',clearDrawing)).status,200);
+ eq((await state()).entries[0].drawing,null);eq((await state()).entries[0].partnerOpened,true);eq((await reactions()).comments.length,1);
  // A photo update replaces the single description and preserves opening status and feedback.
  const editForm=new FormData();editForm.set('calendarId',calendarId);editForm.set('day','1');editForm.set('title','その場で編集した写真');editForm.set('description','説明文はこれひとつ');
  eq((await call('host','entries','POST',editForm)).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].description,'説明文はこれひとつ');eq(s.entries[0].partnerOpened,true);eq((await reactions()).comments.length,1);
@@ -167,7 +185,7 @@ try{
  const kept=await state('host',otherId);eq(kept.calendar.id,otherId);eq(kept.members.length,1);
  eq((await call('host',`calendars/${otherId}`,'DELETE',{confirmationName:kept.calendar.name,confirm:true})).status,200);
  calendarId=next.calendar.id;
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, guarded full calendar deletion with storage cleanup, and persistent author-only unread badges with race-safe acknowledgements.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy and recipient opening status, eight independent reactions, legacy hearts, one editable comment with concurrent saves and legacy deletion, legacy comments, nicknames, custom calendar names and reset, separate calendars, guarded full calendar deletion with storage cleanup, and persistent author-only unread badges with race-safe acknowledgements, and private validated drawings with image replacement and clearing.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

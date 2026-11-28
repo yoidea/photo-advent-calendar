@@ -4,6 +4,7 @@ import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X, Che
 import { dateLabel, isReleased, REACTION_OPTIONS } from "@/lib/advent";
 import type { Entry, Reactions, ReactionKind } from "@/lib/advent";
 import { Illustration } from "./advent-art";
+import { DrawingOverlay } from "./photo-drawing";
 import { OwnPhotoEditor } from "./own-photo-editor";
 import type { PhotoChanges } from "./own-photo-editor";
 export const DAYS = Array.from({length:24},(_,i)=>i+1);
@@ -23,7 +24,7 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
     const label=visible?"写真を見る":!available?"公開前":ready?"開封可能":e?"開封済み":"未登録",expanded=selected===day&&!visible;
     return <div key={day} className={`day-tile ${visible?"status-opened":ready?"status-ready":"status-locked"} ${expanded?"expanded":""}`}>
       <button className={`day-card ${COLORS[day-1]} pattern-${i%4} ${visible?"has-photo":""} ${ready?"ready":""}`} onClick={()=>visible?onSelect(day):setSelected(expanded?null:day)} disabled={loading} aria-label={`${dateLabel(day)}、${label}`} aria-expanded={visible?undefined:expanded} aria-controls={expanded?`day-actions-${day}`:undefined}>
-        {visible&&<img className="day-photo" src={e.image} alt={e.title} loading="lazy"/>}<span className="card-border"/><div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span>{visible?<Check size={15}/>:ready?<Gift size={16}/>:<LockKeyhole size={14}/>}</div>
+        {visible&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/></>}<span className="card-border"/><div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span>{visible?<Check size={15}/>:ready?<Gift size={16}/>:<LockKeyhole size={14}/>}</div>
         {!visible&&<Illustration type={day===24?"gift":MOTIFS[(Math.max(day,1)-1)%8]} className="day-illustration"/>}<div className="day-bottom">{visible?<span className="photo-caption">{e.title}</span>:null}</div>
       </button>
       {expanded&&<div className="day-inline-panel" id={`day-actions-${day}`}>{ready&&e?<button className="inline-open" disabled={loading} onClick={()=>{setSelected(null);onOpen(e);}}><Gift size={18}/>開封</button>:<LockKeyhole className="locked-day-icon" size={30} aria-label={!available?`${dateLabel(day)} 0:00 公開`:"写真は未登録です"}/ >}</div>}
@@ -47,7 +48,7 @@ export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:
     const e=entries.find(e=>e.day===day);
     return <div className={`day-tile own-photo-tile ${e?.image?"registered":""}`} key={day}>
       <button className={`day-card own-photo-card ${e?.image?"has-photo":""}`} aria-label={e?.image?`${dateLabel(day)}の写真を見る`:`${dateLabel(day)}に写真を登録`} disabled={loading||(!e?.image&&!onEdit)} onClick={()=>e?.image?onView(day):onEdit?.(day)}>
-        {e?.image&&<img className="day-photo" src={e.image} alt={e.title} loading="lazy"/>}
+        {e?.image&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/></>}
         <div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span></div>
         {!e?.image&&<Plus className="own-photo-add" size={26}/>}
         <div className="day-bottom">{e?.image?<span className="photo-caption">{e.title}</span>:null}</div>
@@ -109,7 +110,7 @@ export function PhotoContent({entry,author,viewerId,year,actions,onSave}:{entry:
   const myComment=data?.comments.find(c=>c.userId===viewerId);
   const burstEffects=<div className="reaction-bursts" aria-hidden="true">{bursts.map(b=><span className="reaction-burst" style={{"--burst-x":`${b.x??50}%`,animationDelay:`${b.delay??0}s`} as React.CSSProperties} key={b.id} onAnimationEnd={()=>setBursts(items=>items.filter(item=>item.id!==b.id))}>{REACTION_OPTIONS.find(o=>o.kind===b.kind)?.emoji}</span>)}</div>;
   return <article className="photo-content">
-    {isMine&&onSave?<OwnPhotoEditor entry={entry} onSave={onSave} status={<OpeningStatus opened={!!entry.partnerOpened}/>} effects={burstEffects}/>:<div className="photo-frame"><img src={entry.image} alt={entry.title}/><span className="photo-date">{dateLabel(entry.day)}</span><div className="photo-overlay-title"><h2>{entry.title}</h2></div>{burstEffects}{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
+    {isMine&&onSave?<OwnPhotoEditor entry={entry} onSave={onSave} status={<OpeningStatus opened={!!entry.partnerOpened}/>} effects={burstEffects}/>:<div className="photo-frame"><img src={entry.image} alt={entry.title}/><DrawingOverlay drawing={entry.drawing}/><span className="photo-date">{dateLabel(entry.day)}</span><div className="photo-overlay-title"><h2>{entry.title}</h2></div>{burstEffects}{isMine&&<ReceivedReactions overlay kinds={data?received:entry.receivedReactions??[]}/>}</div>}
     <div className="photo-content-body">
       <div className="reactions">
         {isMine&&<ReceivedReactions compact kinds={data?received:entry.receivedReactions??[]}/>}
@@ -131,5 +132,5 @@ export function CalendarLegend(){
   return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span><span><span className="unread-feedback-badge" aria-hidden="true"/>未確認の反応</span></div>;
 }
 export function CalendarGuide(){
-  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクションで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
+  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。「落書き」で白い線を描けます。完了後に保存すると相手にも共有されます。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクションで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
 }

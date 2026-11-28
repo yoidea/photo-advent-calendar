@@ -1,3 +1,4 @@
+import { DRAWING_MAX_BYTES, parseDrawing } from "@/lib/drawing";
 import { CALENDAR_SELECT, bucket, calendar, db, entry, fail, field, HttpError, json, owner, privateHeaders, user, validateOrigin, visibleEntry } from "@/lib/server";
 import { canReadEntry, isReleased, newToken, normalizeEmail, tokenHash } from "@/lib/advent";
 import { dateLabel, REACTION_OPTIONS } from "@/lib/advent";
@@ -18,7 +19,7 @@ async function handle(request: Request) {
       if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
       const [members, posts, invites, received, feedback] = await Promise.all([
         db().prepare("SELECT p.id,coalesce(nullif(m.nickname,''),p.name) AS name,CASE WHEN p.id=g.owner_id THEN 'owner' ELSE 'member' END AS role FROM people p JOIN members m ON m.user_id=p.id JOIN groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY m.joined_at,p.id").bind(c.groupId).all(),
-        db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,e.feedback_version AS feedbackVersion,e.feedback_seen_version AS feedbackSeenVersion,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
+        db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.drawing,e.updated_at AS updatedAt,e.feedback_version AS feedbackVersion,e.feedback_seen_version AS feedbackSeenVersion,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
         c.ownerId === u.id ? db().prepare("SELECT id,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE group_id=? ORDER BY created_at DESC LIMIT 100").bind(c.groupId).all<{id:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>() : Promise.resolve({ results: [] }),
         db().prepare("SELECT h.entry_id AS entryId,'heart' AS kind FROM hearts h JOIN entries e ON e.id=h.entry_id WHERE e.calendar_id=? AND e.author_id=? UNION SELECT r.entry_id AS entryId,r.kind FROM photo_reactions r JOIN entries e ON e.id=r.entry_id WHERE e.calendar_id=? AND e.author_id=?").bind(c.id,u.id,c.id,u.id).all<{entryId:string;kind:ReactionKind}>(),
         db().prepare("WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at FROM comments), ranked AS (SELECT *,row_number() OVER (PARTITION BY entry_id,user_id ORDER BY created_at DESC,id DESC) AS rn FROM all_comments) SELECT c.entry_id AS entryId FROM ranked c JOIN entries e ON e.id=c.entry_id WHERE e.calendar_id=? AND e.author_id=? AND c.user_id<>e.author_id AND c.rn=1 AND c.body<>''").bind(c.id,u.id).all<{entryId:string}>(),
@@ -123,8 +124,13 @@ async function handle(request: Request) {
       if (!Number.isInteger(day) || day < 1 || day > 24) fail(400,"日付は12月1〜24日から選んでください。");
       const title = field(form.get("title"),"タイトル",80), rawDescription = form.get("description"), description = typeof rawDescription === "string" ? rawDescription.trim() : "";
       if (description.length > 2000) fail(400,"説明は2000文字以内で入力してください。");
-      const old = await db().prepare("SELECT id,object_key AS objectKey,mime FROM entries WHERE calendar_id=? AND author_id=? AND day=?").bind(calendarId,u.id,day).first<{id:string;objectKey:string;mime:string}>();
-      const photo = form.get("photo");
+      const old = await db().prepare("SELECT id,object_key AS objectKey,mime,drawing FROM entries WHERE calendar_id=? AND author_id=? AND day=?").bind(calendarId,u.id,day).first<{id:string;objectKey:string;mime:string;drawing:string}>();
+      const photo = form.get("photo"), rawDrawing=form.get("drawing");
+      let drawing:string;
+      if(rawDrawing!==null){
+        if(typeof rawDrawing!=="string"||rawDrawing.length>DRAWING_MAX_BYTES)fail(400,"落書きのサイズが大きすぎます。");
+        try{drawing=JSON.stringify(parseDrawing(JSON.parse(rawDrawing as string)));}catch(error){fail(400,error instanceof SyntaxError?"落書きの形式が正しくありません。":error instanceof Error?error.message:"落書きを確認してください。");}
+      }else drawing=photo instanceof File&&photo.size>0?"null":old?.drawing??"null";
       let objectKey = old?.objectKey, mime = old?.mime, uploaded: string | null = null;
       if (photo instanceof File && photo.size > 0) {
         if (photo.size > 8 * 1024 * 1024) fail(413,"写真は8MB以下にしてください。");
@@ -136,7 +142,7 @@ async function handle(request: Request) {
         await bucket().put(objectKey,bytes,{ httpMetadata: { contentType: mime } }); uploaded = objectKey;
       }
       if (!objectKey || !mime) return fail(400,"写真を1枚選んでください。");
-      try { await db().prepare("INSERT INTO entries (id,calendar_id,author_id,day,title,description,object_key,mime,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(calendar_id,author_id,day) DO UPDATE SET title=excluded.title,description=excluded.description,object_key=excluded.object_key,mime=excluded.mime,updated_at=excluded.updated_at").bind(old?.id ?? crypto.randomUUID(),calendarId,u.id,day,title,description,objectKey,mime,now).run(); }
+      try { await db().prepare("INSERT INTO entries (id,calendar_id,author_id,day,title,description,object_key,mime,drawing,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(calendar_id,author_id,day) DO UPDATE SET title=excluded.title,description=excluded.description,object_key=excluded.object_key,mime=excluded.mime,drawing=CASE WHEN ? THEN excluded.drawing ELSE entries.drawing END,updated_at=excluded.updated_at").bind(old?.id ?? crypto.randomUUID(),calendarId,u.id,day,title,description,objectKey,mime,drawing!,now,(rawDrawing!==null||uploaded!==null)?1:0).run(); }
       catch (error) { if (uploaded) await bucket().delete(uploaded); throw error; }
       if (uploaded && old?.objectKey && old.objectKey!==uploaded) await bucket().delete(old.objectKey).catch(()=>{});
       return json({ ok: true }, old ? 200 : 201);

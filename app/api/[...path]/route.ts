@@ -14,12 +14,13 @@ async function handle(request: Request) {
       const cals = await db().prepare(`${CALENDAR_SELECT} JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY g.created_at DESC`).bind(u.id).all<CalRow>();
       const selected = url.searchParams.get("calendar"), c = selected ? await calendar(selected, u.id) : cals.results[0] ?? null;
       if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
-      const [members, posts, invites] = await Promise.all([
+      const [members, posts, invites, received] = await Promise.all([
         db().prepare("SELECT p.id,coalesce(nullif(m.nickname,''),p.name) AS name,CASE WHEN p.id=g.owner_id THEN 'owner' ELSE 'member' END AS role FROM people p JOIN members m ON m.user_id=p.id JOIN groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY m.joined_at,p.id").bind(c.groupId).all(),
         db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.updated_at AS updatedAt,c.year,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
         c.ownerId === u.id ? db().prepare("SELECT id,email,expires_at AS expiresAt,used_by AS usedBy,revoked FROM invitations WHERE group_id=? ORDER BY created_at DESC LIMIT 100").bind(c.groupId).all<{id:string;email:string;expiresAt:number;usedBy:string|null;revoked:number}>() : Promise.resolve({ results: [] }),
+        db().prepare("SELECT h.entry_id AS entryId,'heart' AS kind FROM hearts h JOIN entries e ON e.id=h.entry_id WHERE e.calendar_id=? AND e.author_id=? UNION SELECT r.entry_id AS entryId,r.kind FROM photo_reactions r JOIN entries e ON e.id=r.entry_id WHERE e.calendar_id=? AND e.author_id=?").bind(c.id,u.id,c.id,u.id).all<{entryId:string;kind:ReactionKind}>(),
       ]);
-      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => visibleEntry(e, u.id, now)), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
+      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => ({...visibleEntry(e,u.id,now),...(e.authorId===u.id?{receivedReactions:received.results.filter(r=>r.entryId===e.id).map(r=>r.kind)}:{})})), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
     }
     if (request.method === "POST" && p[0] === "groups" && p.length === 1) {
       const body = await request.json() as Record<string, unknown>, nickname = field(body.nickname, "ニックネーム", 24), year = new Date(now + 9*60*60*1000).getUTCFullYear();
@@ -129,9 +130,8 @@ async function handle(request: Request) {
           cursor=await db().prepare("SELECT id,created_at AS createdAt FROM (SELECT id,entry_id,created_at FROM photo_comments UNION ALL SELECT id,entry_id,created_at FROM comments) WHERE id=? AND entry_id=? LIMIT 1").bind(before,e.id).first();
           if(!cursor)fail(400,"コメントの位置が無効です。");
         }
-        // Old comments remain stored. Show only the latest legacy comment per
-        // person until their unique photo_comments record has been saved.
-        const commentSql="WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at,1 AS current_record FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at,0 AS current_record FROM comments), ranked AS (SELECT *,row_number() OVER (PARTITION BY user_id ORDER BY current_record DESC,created_at DESC,id DESC) AS rank FROM all_comments WHERE entry_id=?) SELECT c.id,c.user_id AS userId,coalesce(nullif(m.nickname,''),p.name) AS name,c.body,c.created_at AS createdAt FROM ranked c JOIN people p ON p.id=c.user_id JOIN entries re ON re.id=c.entry_id JOIN calendars rc ON rc.id=re.calendar_id JOIN members m ON m.group_id=rc.group_id AND m.user_id=c.user_id WHERE c.rank=1";
+        // Both comment stores stay readable. New messages append to comments.
+        const commentSql="WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at FROM comments) SELECT c.id,c.user_id AS userId,coalesce(nullif(m.nickname,''),p.name) AS name,c.body,c.created_at AS createdAt FROM all_comments c JOIN people p ON p.id=c.user_id JOIN entries re ON re.id=c.entry_id JOIN calendars rc ON rc.id=re.calendar_id JOIN members m ON m.group_id=rc.group_id AND m.user_id=c.user_id WHERE c.entry_id=?";
         const commentQuery=cursor?db().prepare(commentSql+" AND (c.created_at<? OR (c.created_at=? AND c.id<?)) ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id,cursor.createdAt,cursor.createdAt,cursor.id):db().prepare(commentSql+" ORDER BY c.created_at DESC,c.id DESC LIMIT 51").bind(e.id);
         const [count,liked,rows,emotions]=await Promise.all([
           db().prepare("SELECT count(*) AS n FROM hearts WHERE entry_id=?").bind(e.id).first<{n:number}>(),
@@ -170,16 +170,16 @@ async function handle(request: Request) {
       }
       if (request.method === "POST" && p[2] === "comments" && p.length === 3) {
         const body=await request.json() as {body?:unknown}, text=field(body.body,"コメント",500);
-        const recent=await db().prepare("SELECT count(*) AS n FROM photo_comments WHERE user_id=? AND created_at>?").bind(u.id,now-60000).first<{n:number}>();
+        const recent=await db().prepare("SELECT count(*) AS n FROM (SELECT user_id,created_at FROM comments UNION ALL SELECT user_id,created_at FROM photo_comments) WHERE user_id=? AND created_at>?").bind(u.id,now-60000).first<{n:number}>();
         if((recent?.n??0)>=20)fail(429,"少し待ってから投稿してください。");
-        await db().prepare("INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?) ON CONFLICT(entry_id,user_id) DO UPDATE SET body=excluded.body,created_at=excluded.created_at").bind(crypto.randomUUID(),e.id,u.id,text,now).run();
+        await db().prepare("INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(),e.id,u.id,text,now).run();
         return json({ok:true},201);
       }
       if(request.method === "DELETE" && p[2] === "comments" && p.length === 4){
         const comment=await db().prepare("SELECT user_id AS userId FROM (SELECT id,entry_id,user_id FROM photo_comments UNION ALL SELECT id,entry_id,user_id FROM comments) WHERE id=? AND entry_id=? LIMIT 1").bind(p[3],e.id).first<{userId:string}>();
         if(!comment)fail(404,"コメントが見つかりません。");
         if(comment!.userId!==u.id)fail(403,"自分のコメントのみ削除できます。");
-        await db().batch([db().prepare("DELETE FROM photo_comments WHERE entry_id=? AND user_id=?").bind(e.id,u.id),db().prepare("DELETE FROM comments WHERE entry_id=? AND user_id=?").bind(e.id,u.id)]);
+        await db().batch([db().prepare("DELETE FROM photo_comments WHERE id=? AND entry_id=? AND user_id=?").bind(p[3],e.id,u.id),db().prepare("DELETE FROM comments WHERE id=? AND entry_id=? AND user_id=?").bind(p[3],e.id,u.id)]);
         return json({ok:true});
       }
     }

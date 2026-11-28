@@ -61,19 +61,21 @@ try{
  }
  let r=await reactions();eq(r.selected.length,8);eq(Object.keys(r.counts).length,8);eq((await reactions('host')).counts.joy,1);eq((await reactions('host')).selected.length,0);
  eq((await reaction('viewer','joy',false)).status,200);r=await reactions();eq(r.counts.joy,0);eq(r.counts.laugh,1);eq(r.selected.length,7);
- // Legacy multiple comments are displayed as one, and are preserved in storage.
- sql(`INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old1','${photoId}','${ids.viewer}','古いコメント',1000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old2','${photoId}','${ids.viewer}','最後の旧コメント',2000);`);
- r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'最後の旧コメント');
+ // Both historical comment stores remain readable; all new messages append.
+ sql(`INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old1','${photoId}','${ids.viewer}','古いコメント',1000);INSERT INTO comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_old2','${photoId}','${ids.viewer}','最後の旧コメント',2000);INSERT INTO photo_comments (id,entry_id,user_id,body,created_at) VALUES ('${prefix}_single','${photoId}','${ids.viewer}','以前の1件コメント',3000);`);
+ r=await reactions();eq(r.comments.length,3);eq(r.comments[2].body,'以前の1件コメント');
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'素敵な写真！'})).status,201);
- r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'素敵な写真！');eq(r.comments[0].name,'はる');const commentId=r.comments[0].id;
+ r=await reactions();eq(r.comments.length,4);const firstMessage=r.comments.find(c=>c.body==='素敵な写真！');eq(firstMessage.name,'はる');const commentId=firstMessage.id;
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'やっぱり大好きな写真！'})).status,201);
- r=await reactions();eq(r.comments.length,1);eq(r.comments[0].id,commentId);eq(r.comments[0].body,'やっぱり大好きな写真！');
- // Concurrent updates are one row, with the latest committed body visible.
- const saved=await Promise.all(['更新A','更新B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
- saved.forEach(x=>eq(x.status,201));eq((await reactions()).comments.length,1);
- eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,201);eq((await reactions()).comments.length,2);
+ r=await reactions();eq(r.comments.length,5);eq(r.comments.some(c=>c.id===commentId),true);eq(r.comments.some(c=>c.body==='やっぱり大好きな写真！'),true);
+ const saved=await Promise.all(['追加A','追加B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
+ saved.forEach(x=>eq(x.status,201));eq((await reactions()).comments.length,7);
+ eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,201);eq((await reactions()).comments.length,8);
  eq((await call('host',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,403);
- eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);r=await reactions();eq(r.comments.length,1);eq(r.comments[0].userId,ids.host);
+ eq((await call('viewer',`entries/${photoId}/comments/${commentId}`,'DELETE')).status,200);r=await reactions();eq(r.comments.length,7);eq(r.comments.some(c=>c.id===commentId),false);eq(r.comments.some(c=>c.body==='古いコメント'),true);
+ eq((await call('viewer',`entries/${photoId}/comments/${prefix}_single`,'DELETE')).status,200);eq((await reactions()).comments.length,6);
+ const ownSummary=(await state()).entries[0].receivedReactions;eq(ownSummary.length,7);eq(ownSummary.includes('joy'),false);eq(ownSummary.includes('heart'),true);
+ eq((await state('viewer')).entries[0].receivedReactions,undefined);
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:' '})).status,400);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'x'.repeat(501)})).status,400);
  const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
  // Two outstanding legacy invitations racing for one seat never admit three.
@@ -81,7 +83,7 @@ try{
  const a=await invite('viewer'),b=await invite('reader');sql(`UPDATE invitations SET revoked=0 WHERE id='${a.id}';`);
  const joined=await Promise.all([join('viewer',a.token),join('reader',b.token,'ゆう')]);eq(joined.filter(x=>x.status===200).length,1);eq(joined.filter(x=>x.status===409).length,1);eq((await state('host',race.calendar.id)).members.length,2);
  eq((await call('host',`entries/${photoId}`,'DELETE')).status,200);photos.splice(0,1);eq((await state()).entries.length,0);
- console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, one comment per person with concurrent updates, legacy comments, nicknames, and separate calendars.`);
+ console.log(`PASS: ${checks} Worker API checks: two-person invite capacity and races, date/open privacy, eight independent reactions, legacy hearts, multiple comments with concurrent sends and per-message deletion, legacy comments, nicknames, and separate calendars.`);
 }finally{
  for(const id of photos)await call('host',`entries/${id}`,'DELETE');
  for(const g of groups)sql(`DELETE FROM invitations WHERE group_id='${g}';DELETE FROM members WHERE group_id='${g}';DELETE FROM calendars WHERE group_id='${g}';DELETE FROM groups WHERE id='${g}';`);

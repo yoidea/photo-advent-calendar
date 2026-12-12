@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const origin='http://127.0.0.1:8789';assert.equal(new URL(origin).hostname,'127.0.0.1');
+const currentYear=new Date(Date.now()+9*3600000).getUTCFullYear(),futureYear=currentYear+1,pastYear=currentYear-1;
 const prefix=`qa_${Date.now()}`,who=['host','viewer','reader','outsider'];
 const ids=Object.fromEntries(who.map(k=>[k,prefix+'_'+k])),emails=Object.fromEntries(who.map(k=>[k,prefix+'_'+k+'@advent.test']));
 let checks=0,calendarId,groupId,photoId;const groups=[],photos=[];
@@ -32,7 +33,7 @@ const reactions=async(user='viewer')=>(await call(user,`entries/${photoId}/react
 try{
  eq((await call(null,'state')).status,401);
  let s=await create();calendarId=s.calendar.id;groupId=s.calendar.groupId;
- eq(s.members.length,1);eq(s.calendar.year,new Date(Date.now()+9*3600000).getUTCFullYear());eq(s.calendar.name,`あおいのアドベントカレンダー${s.calendar.year}`);
+ eq(s.members.length,1);eq(s.calendar.year,currentYear);eq(s.calendar.name,`あおいのアドベントカレンダー${s.calendar.year}`);
  const first=await invite('viewer');eq((await join('outsider',first.token)).status,403);
  const replaced=await invite('reader');eq((await join('viewer',first.token)).status,410);
  eq((await call('host',`invitations/${replaced.id}`,'DELETE')).status,200);eq((await join('reader',replaced.token)).status,410);
@@ -61,6 +62,8 @@ try{
  await call('viewer','nickname','POST',{calendarId,nickname:'はる'});
  eq((await call('host','groups','POST',{nickname:'CSRF'},{Origin:'https://other.test'})).status,403);
  eq((await call('host','entries','POST',form('無効日',25))).status,400);eq((await call('host','entries','POST',form('無効画像',1,'text/html'))).status,400);
+ // Keep privacy checks before release regardless of the date the suite runs.
+ sql(`UPDATE calendars SET year=${futureYear} WHERE id='${calendarId}';`);
  const firstPhoto=form();firstPhoto.set('drawing',JSON.stringify(sampleDrawing));eq((await call('host','entries','POST',firstPhoto)).status,201);s=await state();photoId=s.entries[0].id;photos.push(photoId);eq(s.entries[0].title,'秘密の写真');eqDrawing(s.entries[0].drawing,sampleDrawing);eq((await call('host',`photos/${photoId}`)).status,200);
  eq(s.entries[0].partnerOpened,false);eq((await call('host',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state()).entries[0].partnerOpened,false);
  const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);eq(future.drawing,undefined);eq(future.recipientDrawing,undefined);eq(future.photoVersion,undefined);
@@ -81,7 +84,7 @@ try{
  const titleOnly=new FormData();titleOnly.set('calendarId',calendarId);titleOnly.set('day','1');titleOnly.set('title','更新した写真');titleOnly.set('description','落書きを保った説明');
  eq((await call('host','entries','POST',titleOnly)).status,200);eqDrawing((await state()).entries[0].drawing,sampleDrawing);
 
- sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
+ sql(`UPDATE calendars SET year=${pastYear} WHERE id='${calendarId}';`);
  eq((await state('viewer')).entries[0].available,true);eq((await state('viewer')).entries[0].title,undefined);eq((await reaction('viewer','joy')).status,403);
  eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,200);eq((await state('viewer')).entries[0].title,'更新した写真');eqDrawing((await state('viewer')).entries[0].drawing,sampleDrawing);eq((await state()).entries[0].partnerOpened,true);
  const image=await call('viewer',`photos/${photoId}`);eq(image.status,200);assert(image.headers.get('cache-control').includes('no-store'));checks++;
@@ -179,9 +182,9 @@ try{
  layers=(await state()).entries[0];eq(layers.drawing,null);eq(layers.recipientDrawing,null);eq(layers.photoVersion!==oldVersion,true);version=layers.photoVersion;
  eq((await draw('viewer',peerDrawing,oldVersion)).status,409);eq((await draw('viewer',peerDrawing)).status,200);
  // Returning the test date to the future hides both drawings and forbids editing again.
- sql(`UPDATE calendars SET year=2099 WHERE id='${calendarId}';`);
+ sql(`UPDATE calendars SET year=${futureYear} WHERE id='${calendarId}';`);
  eq((await draw('viewer',peerDrawing)).status,403);const hiddenLayers=(await state('viewer')).entries[0];eq(hiddenLayers.drawing,undefined);eq(hiddenLayers.recipientDrawing,undefined);eq(hiddenLayers.photoVersion,undefined);
- sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
+ sql(`UPDATE calendars SET year=${pastYear} WHERE id='${calendarId}';`);
  const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
  // Two outstanding legacy invitations racing for one seat never admit three.
  const race=await create('競合テスト');groupId=race.calendar.groupId;
@@ -193,7 +196,7 @@ try{
  const deletionInvite=await invite('viewer');eq((await join('viewer',deletionInvite.token)).status,200);
  eq((await call('host','entries','POST',form('主催者の写真'))).status,201);let doomedState=await state();const hostPhoto=doomedState.entries[0].id;photos.push(hostPhoto);
  eq((await call('viewer','entries','POST',form('相手の写真'))).status,201);doomedState=await state();const peerPhoto=doomedState.entries.find(e=>e.authorId===ids.viewer).id;photos.push(peerPhoto);
- sql(`UPDATE calendars SET year=2025 WHERE id='${calendarId}';`);
+ sql(`UPDATE calendars SET year=${pastYear} WHERE id='${calendarId}';`);
  await call('viewer',`entries/${hostPhoto}/open`,'POST',{});await call('host',`entries/${peerPhoto}/open`,'POST',{});
  await call('viewer',`entries/${hostPhoto}/reaction`,'POST',{kind:'heart',active:true});await call('viewer',`entries/${hostPhoto}/reaction`,'POST',{kind:'joy',active:true});await call('viewer',`entries/${hostPhoto}/comments`,'POST',{body:'残していたコメント'});
  const deletionName=(await state()).calendar.name,deleteBody={confirmationName:deletionName,confirm:true};

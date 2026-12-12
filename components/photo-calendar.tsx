@@ -23,7 +23,7 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
   useEffect(()=>{setSelected(null);},[entries[0]?.authorId]);
   useEffect(()=>{if(selected===null)return;const pointer=(e:PointerEvent)=>{if(!grid.current?.contains(e.target as Node))setSelected(null);};const key=(e:KeyboardEvent)=>{if(e.key==="Escape")setSelected(null);};document.addEventListener("pointerdown",pointer);document.addEventListener("keydown",key);return()=>{document.removeEventListener("pointerdown",pointer);document.removeEventListener("keydown",key);};},[selected]);
   const placement=useMemo(()=>calendarPlacement(year,display,days),[year,display.view,display.scheme,days]);
-  return <div className="calendar-scroll"><div ref={grid} className={`calendar-grid ${placement.columns?"is-calendar":""} ${days.length===1?"single-day":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
+  return <div className="calendar-scroll"><div ref={grid} className={`calendar-grid ${placement.columns?"is-calendar":display.view==="adaptive-small"?"is-compact":""} ${days.length===1?"single-day":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
     {placement.headings.map(label=><span className={`calendar-column-heading ${label==="日"?"is-sunday":label==="土"?"is-saturday":""}`} key={label}>{label}</span>)}
     {placement.cells.map((day,i)=>{if(day===null)return <span key={`blank:${i}`} className="calendar-blank" aria-hidden="true"/>;
     const e=entries.find(e=>e.day===day), visible=!!e?.image, available=isReleased(year,day,now), ready=!!e&&available&&!e.opened&&!e.isMine;
@@ -51,7 +51,7 @@ export function UnreadFeedbackBadge(){
 }
 export function PhotoManagerGrid({entries,onView,onEdit,loading=false,year,display=DEFAULT_DISPLAY}:{year:number;display?:CalendarDisplay;entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
   const placement=useMemo(()=>calendarPlacement(year,display,DAYS),[year,display.view,display.scheme]);
-  return <div className="calendar-scroll"><div className={`calendar-grid own-photo-grid ${placement.columns?"is-calendar":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
+  return <div className="calendar-scroll"><div className={`calendar-grid own-photo-grid ${placement.columns?"is-calendar":display.view==="adaptive-small"?"is-compact":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
     {placement.headings.map(label=><span className={`calendar-column-heading ${label==="日"?"is-sunday":label==="土"?"is-saturday":""}`} key={label}>{label}</span>)}
     {placement.cells.map((day,i)=>{if(day===null)return <span key={`blank:${i}`} className="calendar-blank" aria-hidden="true"/>;
     const e=entries.find(e=>e.day===day);

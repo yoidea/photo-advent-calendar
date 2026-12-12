@@ -26,4 +26,6 @@ assert.equal(six.cells[six.cells.indexOf(9)-1],null);
 assert.deepEqual(calendarPlacement(2026,{view:'adaptive',scheme:'rokuyo'},days),{columns:0,headings:[],cells:days});
 for(const value of [null,undefined,'broken',{}, {view:'other',scheme:'other'}]) assert.deepEqual(parseDisplay(value),{view:'calendar',scheme:'sunday'});
 assert.deepEqual(parseDisplay({view:'adaptive',scheme:'monday'}),{view:'adaptive',scheme:'monday'});
+assert.deepEqual(parseDisplay({view:'adaptive-small',scheme:'rokuyo'}),{view:'adaptive-small',scheme:'rokuyo'});
+assert.deepEqual(calendarPlacement(2026,{view:'adaptive-small',scheme:'sunday'},days),{columns:0,headings:[],cells:days});
 console.log('PASS: weekday alignment, six-column lunar-month transition, chronological 24 photos, adaptive layout, and preference validation');

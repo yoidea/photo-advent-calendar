@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Gift, LockKeyhole, Plus, Send, SmilePlus, Pencil, Trash2, X, CheckCheck, PenLine } from "lucide-react";
 import { dateLabel, isReleased, REACTION_OPTIONS } from "@/lib/advent";
 import type { Entry, Reactions, ReactionKind } from "@/lib/advent";
@@ -8,6 +8,8 @@ import type { Drawing } from "@/lib/drawing";
 import { DrawingEditor, DrawingOverlay } from "./photo-drawing";
 import { OwnPhotoEditor } from "./own-photo-editor";
 import type { PhotoChanges } from "./own-photo-editor";
+import { calendarPlacement, DEFAULT_DISPLAY } from "@/lib/calendar-layout";
+import type { CalendarDisplay } from "@/lib/calendar-layout";
 export const DAYS = Array.from({length:24},(_,i)=>i+1);
 const COLORS=["paper","berry","pine","paper","pine","berry","pine","paper","berry","pine","paper","berry","berry","pine","paper","berry","pine","paper","paper","berry","pine","paper","berry","gold"];
 const MOTIFS=["tree","gift","star","stocking","house","bell","snow","wreath"];
@@ -16,21 +18,24 @@ export function Modal({title,children,close,busy=false,wide=false,presentation="
   useEffect(()=>{const d=ref.current;d?.showModal();return()=>d?.close();},[]);
   return <dialog ref={ref} className={`modal ${wide?"wide":""} ${presentation}-modal`} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close();}} onClick={e=>{if(e.target===e.currentTarget&&!busy)close();}}><div className="modal-body"><div className="modal-heading"><h2 className={presentation!=="default"?"sr-only":""} id="dialog-title">{title}</h2>{presentation!=="effect"&&<button className="icon-btn" aria-label="閉じる" disabled={busy} onClick={close}><X size={21}/></button>}</div>{children}</div></dialog>;
 }
-export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading=false}:{entries:Entry[];year:number;now:number;onSelect:(day:number)=>void;onOpen:(entry:Entry)=>void;days?:number[];loading?:boolean}){
+export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading=false,display=DEFAULT_DISPLAY}:{display?:CalendarDisplay;entries:Entry[];year:number;now:number;onSelect:(day:number)=>void;onOpen:(entry:Entry)=>void;days?:number[];loading?:boolean}){
   const [selected,setSelected]=useState<number|null>(null),grid=useRef<HTMLDivElement>(null);
   useEffect(()=>{setSelected(null);},[entries[0]?.authorId]);
   useEffect(()=>{if(selected===null)return;const pointer=(e:PointerEvent)=>{if(!grid.current?.contains(e.target as Node))setSelected(null);};const key=(e:KeyboardEvent)=>{if(e.key==="Escape")setSelected(null);};document.addEventListener("pointerdown",pointer);document.addEventListener("keydown",key);return()=>{document.removeEventListener("pointerdown",pointer);document.removeEventListener("keydown",key);};},[selected]);
-  return <div ref={grid} className={`calendar-grid ${days.length===1?"single-day":""}`} aria-busy={loading}>{days.map((day,i)=>{
+  const placement=useMemo(()=>calendarPlacement(year,display,days),[year,display.view,display.scheme,days]);
+  return <div className="calendar-scroll"><div ref={grid} className={`calendar-grid ${placement.columns?"is-calendar":""} ${days.length===1?"single-day":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
+    {placement.headings.map(label=><span className={`calendar-column-heading ${label==="日"?"is-sunday":label==="土"?"is-saturday":""}`} key={label}>{label}</span>)}
+    {placement.cells.map((day,i)=>{if(day===null)return <span key={`blank:${i}`} className="calendar-blank" aria-hidden="true"/>;
     const e=entries.find(e=>e.day===day), visible=!!e?.image, available=isReleased(year,day,now), ready=!!e&&available&&!e.opened&&!e.isMine;
     const label=visible?"写真を見る":!available?"公開前":ready?"開封可能":e?"開封済み":"未登録",expanded=selected===day&&!visible;
     return <div key={day} className={`day-tile ${visible?"status-opened":ready?"status-ready":"status-locked"} ${expanded?"expanded":""}`}>
-      <button className={`day-card ${COLORS[day-1]} pattern-${i%4} ${visible?"has-photo":""} ${ready?"ready":""}`} onClick={()=>visible?onSelect(day):setSelected(expanded?null:day)} disabled={loading} aria-label={`${dateLabel(day)}、${label}`} aria-expanded={visible?undefined:expanded} aria-controls={expanded?`day-actions-${day}`:undefined}>
+      <button className={`day-card ${COLORS[day-1]} pattern-${(day-1)%4} ${visible?"has-photo":""} ${ready?"ready":""}`} onClick={()=>visible?onSelect(day):setSelected(expanded?null:day)} disabled={loading} aria-label={`${dateLabel(day)}、${label}`} aria-expanded={visible?undefined:expanded} aria-controls={expanded?`day-actions-${day}`:undefined}>
         {visible&&<><img className="day-photo" src={e.image} alt={e.title} loading="lazy"/><DrawingOverlay drawing={e.drawing} thumbnail/><DrawingOverlay drawing={e.recipientDrawing} thumbnail/></>}<span className="card-border"/><div className="day-top"><span className="day-number">{String(day).padStart(2,"0")}</span>{visible?<Check size={15}/>:ready?<Gift size={16}/>:<LockKeyhole size={14}/>}</div>
         {!visible&&<Illustration type={day===24?"gift":MOTIFS[(Math.max(day,1)-1)%8]} className="day-illustration"/>}<div className="day-bottom">{visible?<span className="photo-caption">{e.title}</span>:null}</div>
       </button>
       {expanded&&<div className="day-inline-panel" id={`day-actions-${day}`}>{ready&&e?<button className="inline-open" disabled={loading} onClick={()=>{setSelected(null);onOpen(e);}}><Gift size={18}/>開封</button>:<LockKeyhole className="locked-day-icon" size={30} aria-label={!available?`${dateLabel(day)} 0:00 公開`:"写真は未登録です"}/ >}</div>}
     </div>;
-  })}</div>;
+  })}</div></div>;
 }
 export function OpeningAnimation(){
   return <div className="unwrapping" role="status" aria-label="開封中"><div className="gift-unwrapping"><Illustration type="gift"/></div>{Array.from({length:22},(_,i)=><i key={i} style={{"--x":`${Math.cos(i)*160}px`,"--y":`${Math.sin(i)*140}px`,"--r":`${i*33}deg`,animationDelay:`${i%4*.1}s`} as React.CSSProperties}/>)}</div>;
@@ -44,8 +49,11 @@ export function ReceivedReactions({kinds,compact=false,overlay=false}:{kinds:Rea
 export function UnreadFeedbackBadge(){
   return <span className="unread-feedback-badge" role="img" aria-label="未確認のコメント・リアクション・落書き" title="未確認のコメント・リアクション・落書き"/>;
 }
-export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
-  return <div className="calendar-grid own-photo-grid" aria-busy={loading}>{DAYS.map(day=>{
+export function PhotoManagerGrid({entries,onView,onEdit,loading=false,year,display=DEFAULT_DISPLAY}:{year:number;display?:CalendarDisplay;entries:Entry[];onView:(day:number)=>void;onEdit?:(day:number)=>void;loading?:boolean}){
+  const placement=useMemo(()=>calendarPlacement(year,display,DAYS),[year,display.view,display.scheme]);
+  return <div className="calendar-scroll"><div className={`calendar-grid own-photo-grid ${placement.columns?"is-calendar":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
+    {placement.headings.map(label=><span className={`calendar-column-heading ${label==="日"?"is-sunday":label==="土"?"is-saturday":""}`} key={label}>{label}</span>)}
+    {placement.cells.map((day,i)=>{if(day===null)return <span key={`blank:${i}`} className="calendar-blank" aria-hidden="true"/>;
     const e=entries.find(e=>e.day===day);
     return <div className={`day-tile own-photo-tile ${e?.image?"registered":""}`} key={day}>
       <button className={`day-card own-photo-card ${e?.image?"has-photo":""}`} aria-label={e?.image?`${dateLabel(day)}の写真を見る`:`${dateLabel(day)}に写真を登録`} disabled={loading||(!e?.image&&!onEdit)} onClick={()=>e?.image?onView(day):onEdit?.(day)}>
@@ -58,7 +66,7 @@ export function PhotoManagerGrid({entries,onView,onEdit,loading=false}:{entries:
         {e?.image&&<ReceivedReactions compact overlay kinds={(e.receivedReactions??[]).slice(0,3)}/>}
       </button>
     </div>;
-  })}</div>;
+  })}</div></div>;
 }
 export function OpeningStatus({opened,compact=false}:{opened:boolean;compact?:boolean}){
   if(!opened)return null;

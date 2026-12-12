@@ -23,8 +23,8 @@ export function useCalendarDisplay(calendarId?: string) {
 export function CalendarDisplaySwitch({display,onChange}:{display:CalendarDisplay;onChange:(patch:Partial<CalendarDisplay>)=>void}) {
   const options = [
     { view: "calendar", label: "カレンダー表示", Icon: CalendarDays },
-    { view: "adaptive", label: "自動調整表示（大きめ）", Icon: LayoutGrid },
     { view: "adaptive-small", label: "自動調整表示（小さめ）", Icon: Grid3X3 },
+    { view: "adaptive", label: "自動調整表示（大きめ）", Icon: LayoutGrid },
   ] as const;
   return <div className="calendar-display-switch" role="group" aria-label="一覧の表示形式">{options.map(({view,label,Icon})=><button key={view} type="button" aria-label={label} title={label} aria-pressed={display.view === view} onClick={()=>onChange({view})}><Icon size={18} aria-hidden="true"/></button>)}</div>;
 }

@@ -43,6 +43,13 @@ D1に記録、非公開R2に画像を保存。画像取得にもグループ所�
 
 Sitesのサイト閲覧権限とアプリ内の招待は別。本番公開では、ユーザーの明示指定によりサイト入口を一般公開する。写真・コメント・リアクション・落書きのAPIには引き続きChatGPTログインとカレンダー所属を要求し、相手の写真は日付・開封条件も検証する。モックテストには相手の実アカウントは不要。
 
+## コードの構成
+
+- `app/`・`components/`・`lib/`: アプリの画面とAPI、写真・開封・反応・落書きの処理。画面は専用のコンポーネントとCSSを使う。
+- `db/schema.ts`・`drizzle/`・`drizzle.config.ts`: D1の定義とマイグレーション。既存の履歴を保持する。
+- `worker/`・`vite.config.ts`・`scripts/`・`.openai/hosting.json`: Sitesの実行・認証・プレビュー・ビルド・公開に必要な設定と処理。
+- `public/samples/`・`app/test/`・`tests/`: 本番データから独立したモックと検証コード。
+
 ## ローカル
 
 Node.js 22.13以上。依存導入はSitesの `install-dependencies.mjs`、ビルドは `build-site.mjs` を使用。`npm run dev` は5173。ローカルのChatGPTログインは `seedy@sites.test` の模擬ユーザーで、本番ビルドには含まれない。

@@ -11,7 +11,7 @@ export const REACTION_OPTIONS = [
   { kind: "laugh", emoji: "😂", label: "笑った" },
   { kind: "moved", emoji: "🥹", label: "感動" },
   { kind: "wow", emoji: "😮", label: "びっくり" },
-  { kind: "love", emoji: "😍", label: "大好き" },
+  { kind: "love", emoji: "😍", label: "すてき" },
   { kind: "clap", emoji: "👏", label: "拍手" },
   { kind: "celebrate", emoji: "🎉", label: "お祝い" },
 ] as const;

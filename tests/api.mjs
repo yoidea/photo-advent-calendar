@@ -46,11 +46,11 @@ try{
  // Both members may rename; clearing the override restores live automatic naming.
  eq(s.calendar.customName,null);
  eq((await call('outsider',`calendars/${calendarId}/name`,'POST',{name:'無断変更'})).status,404);
- eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'  ふたりの冬  '})).status,200);
- s=await state();eq(s.calendar.name,'ふたりの冬');eq(s.calendar.customName,'ふたりの冬');
- eq((await state('viewer')).calendar.name,'ふたりの冬');
+ eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'  冬の写真  '})).status,200);
+ s=await state();eq(s.calendar.name,'冬の写真');eq(s.calendar.customName,'冬の写真');
+ eq((await state('viewer')).calendar.name,'冬の写真');
  eq((await call('viewer','nickname','POST',{calendarId,nickname:'はるちゃん'})).status,200);
- eq((await state()).calendar.name,'ふたりの冬');
+ eq((await state()).calendar.name,'冬の写真');
  eq((await call('viewer',`calendars/${calendarId}/name`,'POST',{name:'新しい名前'})).status,200);
  eq((await state()).calendars.find(c=>c.id===calendarId).name,'新しい名前');
  eq((await call('host',`calendars/${calendarId}/name`,'POST',{name:'x'.repeat(101)})).status,400);
@@ -101,8 +101,8 @@ try{
  r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'以前の1件コメント');
  eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'素敵な写真！'})).status,201);
  r=await reactions();eq(r.comments.length,1);eq(r.comments[0].body,'素敵な写真！');eq(r.comments[0].name,'はる');const commentId=r.comments[0].id;
- eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'やっぱり大好きな写真！'})).status,201);
- r=await reactions();eq(r.comments.length,1);eq(r.comments[0].id,commentId);eq(r.comments[0].body,'やっぱり大好きな写真！');
+ eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'やっぱりすてきな写真！'})).status,201);
+ r=await reactions();eq(r.comments.length,1);eq(r.comments[0].id,commentId);eq(r.comments[0].body,'やっぱりすてきな写真！');
  const saved=await Promise.all(['更新A','更新B'].map(body=>call('viewer',`entries/${photoId}/comments`,'POST',{body})));
  saved.forEach(x=>eq(x.status,201));r=await reactions();eq(r.comments.length,1);assert(['更新A','更新B'].includes(r.comments[0].body));checks++;
  eq((await call('host',`entries/${photoId}/comments`,'POST',{body:'ありがとう！'})).status,400);eq((await reactions()).comments.length,1);
@@ -172,7 +172,7 @@ try{
  await draw('host',sampleDrawing);eq((await draw('viewer',null)).status,200);layers=(await state()).entries[0];eqDrawing(layers.drawing,sampleDrawing);eq(layers.recipientDrawing,null);
  const together=await Promise.all([draw('host',sampleDrawing),draw('viewer',peerDrawing)]);together.forEach(r=>eq(r.status,200));layers=(await state()).entries[0];eqDrawing(layers.drawing,sampleDrawing);eqDrawing(layers.recipientDrawing,peerDrawing);
  // Normal author edits preserve the other layer and the stable image token.
- const layerEdit=new FormData();layerEdit.set('calendarId',calendarId);layerEdit.set('day','1');layerEdit.set('title','重なる落書き');layerEdit.set('description','ふたりの線');layerEdit.set('drawing',JSON.stringify(sampleDrawing));layerEdit.set('recipientDrawing','null');
+ const layerEdit=new FormData();layerEdit.set('calendarId',calendarId);layerEdit.set('day','1');layerEdit.set('title','重なる落書き');layerEdit.set('description','重ねた線');layerEdit.set('drawing',JSON.stringify(sampleDrawing));layerEdit.set('recipientDrawing','null');
  eq((await call('host','entries','POST',layerEdit)).status,200);layers=(await state()).entries[0];eq(layers.photoVersion,version);eqDrawing(layers.recipientDrawing,peerDrawing);
  const oldVersion=version;
  const replacing=await Promise.all([call('host','entries','POST',form('写真を差し替え')),draw('viewer',peerDrawing,oldVersion)]);eq(replacing[0].status,200);eq([200,409].includes(replacing[1].status),true);

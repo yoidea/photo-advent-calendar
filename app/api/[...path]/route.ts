@@ -5,6 +5,7 @@ import { dateLabel, REACTION_OPTIONS } from "@/lib/advent";
 import type { ReactionKind } from "@/lib/advent";
 import type { CalRow, EntryRow } from "@/lib/server";
 import { cleanDeletedCalendarPhotos } from "@/lib/calendar-deletion";
+import { DEFAULT_TIME_ZONE, TIME_ZONE_HEADER, normalizeTimeZone, localYear } from "@/lib/time-zone";
 export const dynamic = "force-dynamic";
 
 async function handle(request: Request) {
@@ -12,11 +13,13 @@ async function handle(request: Request) {
     const url = new URL(request.url), p = url.pathname.split("/").filter(Boolean).slice(1);
     if (request.method !== "GET") validateOrigin(request);
     const u = await user(), now = Date.now();
+    const timeZone = normalizeTimeZone(request.headers.get(TIME_ZONE_HEADER) ?? DEFAULT_TIME_ZONE);
+    if (!timeZone) fail(400,"タイムゾーンを確認してください。");
     if (request.method === "GET" && p[0] === "state" && p.length === 1) {
       await cleanDeletedCalendarPhotos(u.id);
       const cals = await db().prepare(`${CALENDAR_SELECT} JOIN members m ON m.group_id=g.id WHERE m.user_id=? ORDER BY g.created_at DESC`).bind(u.id).all<CalRow>();
       const selected = url.searchParams.get("calendar"), c = selected ? await calendar(selected, u.id) : cals.results[0] ?? null;
-      if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now });
+      if (!c) return json({ user: u, calendars: [], calendar: null, members: [], entries: [], invitations: [], serverNow: now, timeZone });
       const [members, posts, invites, received, feedback] = await Promise.all([
         db().prepare("SELECT p.id,coalesce(nullif(m.nickname,''),p.name) AS name,CASE WHEN p.id=g.owner_id THEN 'owner' ELSE 'member' END AS role FROM people p JOIN members m ON m.user_id=p.id JOIN groups g ON g.id=m.group_id WHERE m.group_id=? ORDER BY m.joined_at,p.id").bind(c.groupId).all(),
         db().prepare("SELECT e.id,e.calendar_id AS calendarId,e.author_id AS authorId,e.day,e.title,e.description,e.object_key AS objectKey,e.mime,e.drawing,e.recipient_drawing AS recipientDrawing,e.updated_at AS updatedAt,e.feedback_version AS feedbackVersion,e.feedback_seen_version AS feedbackSeenVersion,c.year,EXISTS (SELECT 1 FROM openings po JOIN members pm ON pm.user_id=po.user_id AND pm.group_id=c.group_id WHERE po.entry_id=e.id AND po.user_id<>e.author_id) AS partnerOpened,CASE WHEN o.user_id IS NULL THEN 0 ELSE 1 END AS opened FROM entries e JOIN calendars c ON c.id=e.calendar_id LEFT JOIN openings o ON o.entry_id=e.id AND o.user_id=? WHERE e.calendar_id=? ORDER BY e.day,e.updated_at").bind(u.id, c.id).all<EntryRow>(),
@@ -24,10 +27,10 @@ async function handle(request: Request) {
         db().prepare("SELECT h.entry_id AS entryId,'heart' AS kind FROM hearts h JOIN entries e ON e.id=h.entry_id WHERE e.calendar_id=? AND e.author_id=? UNION SELECT r.entry_id AS entryId,r.kind FROM photo_reactions r JOIN entries e ON e.id=r.entry_id WHERE e.calendar_id=? AND e.author_id=?").bind(c.id,u.id,c.id,u.id).all<{entryId:string;kind:ReactionKind}>(),
         db().prepare("WITH all_comments AS (SELECT id,entry_id,user_id,body,created_at FROM photo_comments UNION ALL SELECT id,entry_id,user_id,body,created_at FROM comments), ranked AS (SELECT *,row_number() OVER (PARTITION BY entry_id,user_id ORDER BY created_at DESC,id DESC) AS rn FROM all_comments) SELECT c.entry_id AS entryId FROM ranked c JOIN entries e ON e.id=c.entry_id WHERE e.calendar_id=? AND e.author_id=? AND c.user_id<>e.author_id AND c.rn=1 AND c.body<>''").bind(c.id,u.id).all<{entryId:string}>(),
       ]);
-      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => ({...visibleEntry(e,u.id,now),...(e.authorId===u.id?{receivedReactions:received.results.filter(r=>r.entryId===e.id).map(r=>r.kind),feedbackVersion:e.feedbackVersion,unreadFeedback:e.feedbackVersion>e.feedbackSeenVersion&&(e.recipientDrawing!=="null"||received.results.some(r=>r.entryId===e.id)||feedback.results.some(r=>r.entryId===e.id))}:{})})), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now });
+      return json({ user: u, calendars: cals.results, calendar: c, members: members.results, entries: posts.results.map(e => ({...visibleEntry(e,u.id,now,timeZone!),...(e.authorId===u.id?{receivedReactions:received.results.filter(r=>r.entryId===e.id).map(r=>r.kind),feedbackVersion:e.feedbackVersion,unreadFeedback:e.feedbackVersion>e.feedbackSeenVersion&&(e.recipientDrawing!=="null"||received.results.some(r=>r.entryId===e.id)||feedback.results.some(r=>r.entryId===e.id))}:{})})), invitations: invites.results.map(i => ({ id: i.id, email: i.email, expiresAt: i.expiresAt, used: !!i.usedBy, revoked: !!i.revoked })), serverNow: now, timeZone });
     }
     if (request.method === "POST" && p[0] === "groups" && p.length === 1) {
-      const body = await request.json() as Record<string, unknown>, nickname = field(body.nickname, "ニックネーム", 24), year = new Date(now + 9*60*60*1000).getUTCFullYear();
+      const body = await request.json() as Record<string, unknown>, nickname = field(body.nickname, "ニックネーム", 24), year = localYear(now,timeZone!);
       const name = `${nickname}のアドベントカレンダー${year}`;
       const groupId = crypto.randomUUID(), id = crypto.randomUUID();
       await db().batch([
@@ -155,13 +158,13 @@ async function handle(request: Request) {
     }
     if (request.method === "POST" && p[0] === "entries" && p[2] === "open" && p.length === 3) {
       const e = await entry(p[1],u.id);
-      if (!isReleased(e.year,e.day,now) && e.authorId!==u.id) fail(403,`${e.year}年${dateLabel(e.day)} 0:00（日本時間）から開封できます。`);
+      if (!e.opened && !isReleased(e.year,e.day,now,timeZone!) && e.authorId!==u.id) fail(403,`${e.year}年${dateLabel(e.day)} 0:00（${timeZone}）から開封できます。`);
       await db().prepare("INSERT OR IGNORE INTO openings (entry_id,user_id,opened_at) VALUES (?,?,?)").bind(e.id,u.id,now).run();
-      return json(visibleEntry({ ...e, opened:1 },u.id,now));
+      return json(visibleEntry({ ...e, opened:1 },u.id,now,timeZone!));
     }
     if(request.method==="POST"&&p[0]==="entries"&&p[2]==="drawing"&&p.length===3){
       const e=await entry(p[1],u.id),mine=e.authorId===u.id;
-      if(!canReadEntry(mine,!!e.opened,e.year,e.day,now))fail(403,"写真を開封してから落書きしてください。");
+      if(!canReadEntry(mine,!!e.opened))fail(403,"写真を開封してから落書きしてください。");
       if(Number(request.headers.get("content-length")||0)>DRAWING_MAX_BYTES+1024)fail(400,"落書きのサイズが大きすぎます。");
       const raw=await request.text();if(raw.length>DRAWING_MAX_BYTES+1024)fail(400,"落書きのサイズが大きすぎます。");
       const body=JSON.parse(raw) as {drawing?:unknown;photoVersion?:unknown};
@@ -172,7 +175,7 @@ async function handle(request: Request) {
       const column=mine?"drawing":"recipient_drawing";
       const result=await db().prepare(`UPDATE entries SET ${column}=?,feedback_version=feedback_version+CASE WHEN ${column}<>? AND ?=1 AND ?=1 THEN 1 ELSE 0 END WHERE id=? AND object_key=?`).bind(drawing!,drawing!,!mine?1:0,drawing!=="null"?1:0,e.id,e.objectKey).run();
       if(!result.meta.changes)fail(409,"写真が変更されました。開き直してから落書きしてください。");
-      return json(visibleEntry(await entry(e.id,u.id),u.id,now));
+      return json(visibleEntry(await entry(e.id,u.id),u.id,now,timeZone!));
     }
     if(request.method==="POST"&&p[0]==="entries"&&p[2]==="feedback-read"&&p.length===3){
       const e=await entry(p[1],u.id);
@@ -185,7 +188,7 @@ async function handle(request: Request) {
     }
     if (p[0] === "entries" && p.length >= 3 && ["reactions","heart","reaction","comments"].includes(p[2])) {
       const e = await entry(p[1],u.id);
-      if (!canReadEntry(e.authorId===u.id,!!e.opened,e.year,e.day,now)) fail(403,"写真を開封してから操作してください。");
+      if (!canReadEntry(e.authorId===u.id,!!e.opened)) fail(403,"写真を開封してから操作してください。");
       if (request.method === "GET" && p[2] === "reactions" && p.length === 3) {
         const before = url.searchParams.get("before");
         let cursor:{id:string;createdAt:number}|null=null;
@@ -253,7 +256,7 @@ async function handle(request: Request) {
     }
     if (request.method === "GET" && p[0] === "photos" && p.length === 2) {
       const e = await entry(p[1],u.id);
-      if (!canReadEntry(e.authorId===u.id,!!e.opened,e.year,e.day,now)) fail(403,"この思い出はまだ開封されていません。");
+      if (!canReadEntry(e.authorId===u.id,!!e.opened)) fail(403,"この思い出はまだ開封されていません。");
       const photo = await bucket().get(e.objectKey);
       if (!photo) return fail(404,"写真が見つかりません。");
       return new Response(photo.body,{headers:{...privateHeaders,"Content-Type":e.mime,"Content-Disposition":"inline; filename=memory","Cross-Origin-Resource-Policy":"same-origin"}});

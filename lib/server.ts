@@ -5,7 +5,7 @@ export class HttpError extends Error { constructor(public status: number, messag
 export const fail = (status: number, message: string): never => { throw new HttpError(status, message); };
 export function db() { if (!env.DB) throw new Error("Database unavailable"); return env.DB; }
 export function bucket() { if (!env.BUCKET) throw new Error("Photo storage unavailable"); return env.BUCKET; }
-export const privateHeaders = { "Cache-Control": "private, no-store, max-age=0", "Vary": "Cookie", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
+export const privateHeaders = { "Cache-Control": "private, no-store, max-age=0", "Vary": "Cookie, X-Advent-Time-Zone", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 export function json(data: unknown, status = 200) { return Response.json(data, { status, headers: privateHeaders }); }
 export function validateOrigin(request: Request) { const origin = request.headers.get("origin"); if (!origin || origin !== new URL(request.url).origin || request.headers.get("sec-fetch-site") === "cross-site") fail(403, "この操作を行うページを開き直してください。"); }
 export async function user() {
@@ -29,7 +29,7 @@ export async function entry(id: string, userId: string) {
   if (!row) return fail(404, "思い出が見つからないか、閲覧権限がありません。"); return row;
 }
 export const photoVersion=(objectKey:string)=>objectKey.split("/").at(-1)!;
-export function visibleEntry(e: EntryRow, userId: string, now: number) {
-  const mine = e.authorId === userId, visible = canReadEntry(mine, !!e.opened, e.year, e.day, now);
-  return { id: e.id, day: e.day, authorId: e.authorId, isMine: mine, opened: !!e.opened, available: isReleased(e.year, e.day, now), ...(mine?{partnerOpened:!!e.partnerOpened}:{}), ...(visible ? { title: e.title, description: e.description, drawing: JSON.parse(e.drawing), recipientDrawing: JSON.parse(e.recipientDrawing), photoVersion:photoVersion(e.objectKey), image: `/api/photos/${e.id}?v=${e.updatedAt}` } : {}) };
+export function visibleEntry(e: EntryRow, userId: string, now: number, timeZone: string) {
+  const mine = e.authorId === userId, visible = canReadEntry(mine, !!e.opened);
+  return { id: e.id, day: e.day, authorId: e.authorId, isMine: mine, opened: !!e.opened, available: isReleased(e.year, e.day, now, timeZone), ...(mine?{partnerOpened:!!e.partnerOpened}:{}), ...(visible ? { title: e.title, description: e.description, drawing: JSON.parse(e.drawing), recipientDrawing: JSON.parse(e.recipientDrawing), photoVersion:photoVersion(e.objectKey), image: `/api/photos/${e.id}?v=${e.updatedAt}` } : {}) };
 }

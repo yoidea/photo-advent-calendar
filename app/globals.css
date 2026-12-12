@@ -122,3 +122,5 @@ footer{flex-wrap:wrap;justify-content:space-between;gap:18px 24px}.footer-legend
 .register-mode .calendar-month-card{background:#e9eee6;color:#61745b}
 @media(max-width:760px){.calendar-month-card{font-size:1rem}}
 @media(max-width:540px){.calendar-month-card{font-size:.875rem;padding:0!important}.calendar-month-card span{white-space:nowrap}}
+
+.test-time-zone{min-width:0;max-width:100%}.test-time-zone .select-wrap select{width:260px;max-width:100%}@media(max-width:540px){.test-time-zone{width:100%}.test-time-zone .select-wrap select{width:100%;max-width:none}}

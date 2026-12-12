@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 const origin='http://127.0.0.1:8789';assert.equal(new URL(origin).hostname,'127.0.0.1');
-const currentYear=new Date(Date.now()+9*3600000).getUTCFullYear(),futureYear=currentYear+1,pastYear=currentYear-1;
+const currentYear=new Date().getUTCFullYear(),futureYear=currentYear+1,pastYear=currentYear-1;
 const prefix=`qa_${Date.now()}`,who=['host','viewer','reader','outsider'];
 const ids=Object.fromEntries(who.map(k=>[k,prefix+'_'+k])),emails=Object.fromEntries(who.map(k=>[k,prefix+'_'+k+'@advent.test']));
 let checks=0,calendarId,groupId,photoId;const groups=[],photos=[];
@@ -11,7 +11,7 @@ const eq=(a,b)=>{assert.equal(a,b);checks++;};
 // Isolate loopback requests: Wrangler can retain a rejected upload stream on a reused connection.
 async function call(user,path,method='GET',body,extra={}){
  const form=body instanceof FormData;
- const r=await fetch(`${origin}/api/${path}`,{method,headers:{Connection:"close",...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
+ const r=await fetch(`${origin}/api/${path}`,{method,headers:{Connection:"close","X-Advent-Time-Zone":"UTC",...(user?{'oai-authenticated-user-id':ids[user],'oai-authenticated-user-email':emails[user]}:{}),...(method!=='GET'?{Origin:origin}:{}),...(body&&!form?{'Content-Type':'application/json'}:{}),...extra},body:body?(form?body:JSON.stringify(body)):undefined});
  const data=(r.headers.get('content-type')||'').includes('json')?await r.json():await r.arrayBuffer();if(r.status===503)console.error('Local 503',path,typeof data==='object'&&data instanceof ArrayBuffer?new TextDecoder().decode(data).slice(0,2000):data);
  return {status:r.status,data,headers:r.headers};
 }
@@ -32,7 +32,15 @@ const reaction=(user,kind,active=true)=>call(user,`entries/${photoId}/reaction`,
 const reactions=async(user='viewer')=>(await call(user,`entries/${photoId}/reactions`)).data;
 try{
  eq((await call(null,'state')).status,401);
+ for(const zone of ['Invalid/Zone','+09:00',''])eq((await call('host','state','GET',undefined,{'X-Advent-Time-Zone':zone})).status,400);
  let s=await create();calendarId=s.calendar.id;groupId=s.calendar.groupId;
+ eq(s.timeZone,'UTC');
+ const fallback=await fetch(`${origin}/api/state?calendar=${calendarId}`,{headers:{Connection:'close','oai-authenticated-user-id':ids.host,'oai-authenticated-user-email':emails.host}});
+ eq(fallback.status,200);eq((await fallback.json()).timeZone,'UTC');
+ for(const zone of ['Asia/Tokyo','Pacific/Honolulu','US/Eastern']){
+  const regional=(await call('host',`state?calendar=${calendarId}`,'GET',undefined,{'X-Advent-Time-Zone':zone})).data;
+  eq(regional.timeZone,zone);eq(regional.calendar.id,calendarId);eq(regional.calendar.year,s.calendar.year);
+ }
  eq(s.members.length,1);eq(s.calendar.year,currentYear);eq(s.calendar.name,`あおいのアドベントカレンダー${s.calendar.year}`);
  const first=await invite('viewer');eq((await join('outsider',first.token)).status,403);
  const replaced=await invite('reader');eq((await join('viewer',first.token)).status,410);
@@ -69,6 +77,8 @@ try{
  const future=(await state('viewer')).entries[0];eq(future.partnerOpened,undefined);eq(future.available,false);eq(future.title,undefined);eq(future.description,undefined);eq(future.image,undefined);eq(future.objectKey,undefined);eq(future.drawing,undefined);eq(future.recipientDrawing,undefined);eq(future.photoVersion,undefined);
  eq((await call('viewer',`entries/${photoId}/drawing`,'POST',{drawing:sampleDrawing,photoVersion:s.entries[0].photoVersion})).status,403);
  eq((await call('viewer',`photos/${photoId}`)).status,403);eq((await call('viewer',`entries/${photoId}/open`,'POST',{})).status,403);
+ eq((await call('viewer',`entries/${photoId}/open`,'POST',{now:Date.parse('2099-12-24T00:00:00Z'),timeZone:'Pacific/Kiritimati'},{'X-Advent-Time-Zone':'Pacific/Kiritimati'})).status,403);
+ eq((await call('outsider',`photos/${photoId}`,'GET',undefined,{'X-Advent-Time-Zone':'Asia/Tokyo'})).status,404);
  eq((await call('viewer',`entries/${photoId}/reactions`)).status,403);eq((await reaction('viewer','joy')).status,403);eq((await call('viewer',`entries/${photoId}/comments`,'POST',{body:'非公開'})).status,403);
  eq((await call('outsider',`photos/${photoId}`)).status,404);eq((await reaction('outsider','joy')).status,404);eq((await call('viewer',`entries/${photoId}`,'DELETE')).status,403);
  eq((await call('host','entries','POST',form('更新した写真'))).status,200);s=await state();eq(s.entries.length,1);eq(s.entries[0].id,photoId);
@@ -181,9 +191,18 @@ try{
  const replacing=await Promise.all([call('host','entries','POST',form('写真を差し替え')),draw('viewer',peerDrawing,oldVersion)]);eq(replacing[0].status,200);eq([200,409].includes(replacing[1].status),true);
  layers=(await state()).entries[0];eq(layers.drawing,null);eq(layers.recipientDrawing,null);eq(layers.photoVersion!==oldVersion,true);version=layers.photoVersion;
  eq((await draw('viewer',peerDrawing,oldVersion)).status,409);eq((await draw('viewer',peerDrawing)).status,200);
- // Returning the test date to the future hides both drawings and forbids editing again.
+ // Opened photos stay readable/editable after a timezone change or a future release boundary.
  sql(`UPDATE calendars SET year=${futureYear} WHERE id='${calendarId}';`);
- eq((await draw('viewer',peerDrawing)).status,403);const hiddenLayers=(await state('viewer')).entries[0];eq(hiddenLayers.drawing,undefined);eq(hiddenLayers.recipientDrawing,undefined);eq(hiddenLayers.photoVersion,undefined);
+ eq((await draw('viewer',peerDrawing)).status,200);const openedLayers=(await state('viewer')).entries[0];eq(openedLayers.available,false);eq(openedLayers.opened,true);eqDrawing(openedLayers.recipientDrawing,peerDrawing);eq(openedLayers.photoVersion,version);
+ eq((await call('viewer',`photos/${photoId}`,'GET',undefined,{'X-Advent-Time-Zone':'Pacific/Honolulu'})).status,200);
+ eq((await call('viewer',`entries/${photoId}/open`,'POST',{}, {'X-Advent-Time-Zone':'America/New_York'})).status,200);
+ eq((await call('viewer',`entries/${photoId}/reactions`)).status,200);
+ // Keeping opened photos visible must not reveal another photo which has never been opened.
+ eq((await call('host','entries','POST',form('まだ開封していない写真',2))).status,201);
+ const neverOpened=(await state()).entries.find(e=>e.day===2);photos.push(neverOpened.id);
+ const hidden=(await state('viewer')).entries.find(e=>e.id===neverOpened.id);eq(hidden.opened,false);eq(hidden.image,undefined);eq(hidden.title,undefined);
+ eq((await call('viewer',`entries/${neverOpened.id}/open`,'POST',{})).status,403);eq((await call('viewer',`photos/${neverOpened.id}`)).status,403);
+ eq((await call('host',`entries/${neverOpened.id}`,'DELETE')).status,200);photos.splice(photos.indexOf(neverOpened.id),1);
  sql(`UPDATE calendars SET year=${pastYear} WHERE id='${calendarId}';`);
  const next=await create('別名');eq(next.members.length,1);eq((await call('viewer',`state?calendar=${next.calendar.id}`)).status,404);eq((await state()).entries.length,1);
  // Two outstanding legacy invitations racing for one seat never admit three.

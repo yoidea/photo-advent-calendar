@@ -21,7 +21,7 @@ export function Modal({title,children,close,busy=false,wide=false,presentation="
 function CalendarBlank({change}:{change?:LunarMonthChange}) {
   return change ? <div className="day-tile calendar-month-tile" role="note" aria-label={change.description} title={change.description}><div className="day-card calendar-month-card"><span>{change.monthLabel}</span></div></div> : <span className="calendar-blank" aria-hidden="true"/>;
 }
-export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading=false,display=DEFAULT_DISPLAY}:{display?:CalendarDisplay;entries:Entry[];year:number;now:number;onSelect:(day:number)=>void;onOpen:(entry:Entry)=>void;days?:number[];loading?:boolean}){
+export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading=false,display=DEFAULT_DISPLAY,timeZone="UTC"}:{timeZone?:string;display?:CalendarDisplay;entries:Entry[];year:number;now:number;onSelect:(day:number)=>void;onOpen:(entry:Entry)=>void;days?:number[];loading?:boolean}){
   const [selected,setSelected]=useState<number|null>(null),grid=useRef<HTMLDivElement>(null);
   useEffect(()=>{setSelected(null);},[entries[0]?.authorId]);
   useEffect(()=>{if(selected===null)return;const pointer=(e:PointerEvent)=>{if(!grid.current?.contains(e.target as Node))setSelected(null);};const key=(e:KeyboardEvent)=>{if(e.key==="Escape")setSelected(null);};document.addEventListener("pointerdown",pointer);document.addEventListener("keydown",key);return()=>{document.removeEventListener("pointerdown",pointer);document.removeEventListener("keydown",key);};},[selected]);
@@ -29,7 +29,7 @@ export function CalendarGrid({entries,year,now,onSelect,onOpen,days=DAYS,loading
   return <div className="calendar-scroll"><div ref={grid} className={`calendar-grid ${placement.columns?"is-calendar":display.view==="adaptive-small"?"is-compact":""} ${days.length===1?"single-day":""}`} style={{"--calendar-columns":placement.columns} as React.CSSProperties} aria-busy={loading}>
     {placement.headings.map(label=><span className={`calendar-column-heading ${label==="日"?"is-sunday":label==="土"?"is-saturday":""}`} key={label}>{label}</span>)}
     {placement.cells.map((day,i)=>{if(day===null)return <CalendarBlank key={`blank:${i}`} change={placement.monthChanges[i]}/>;
-    const e=entries.find(e=>e.day===day), visible=!!e?.image, available=isReleased(year,day,now), ready=!!e&&available&&!e.opened&&!e.isMine;
+    const e=entries.find(e=>e.day===day), visible=!!e?.image, available=isReleased(year,day,now,timeZone), ready=!!e&&available&&!e.opened&&!e.isMine;
     const label=visible?"写真を見る":!available?"公開前":ready?"開封可能":e?"開封済み":"未登録",expanded=selected===day&&!visible;
     return <div key={day} className={`day-tile ${visible?"status-opened":ready?"status-ready":"status-locked"} ${expanded?"expanded":""}`}>
       <button className={`day-card ${COLORS[day-1]} pattern-${(day-1)%4} ${visible?"has-photo":""} ${ready?"ready":""}`} onClick={()=>visible?onSelect(day):setSelected(expanded?null:day)} disabled={loading} aria-label={`${calendarDayLabel(year,display,day)}、${label}`} aria-expanded={visible?undefined:expanded} aria-controls={expanded?`day-actions-${day}`:undefined}>
@@ -146,5 +146,5 @@ export function CalendarLegend(){
   return <div className="footer-legend" role="group" aria-label="凡例"><span><i className="status-locked"><LockKeyhole size={13}/></i>公開前</span><span><i className="status-ready"><Gift size={14}/></i>開封可能</span><span><i className="status-opened"><Check size={14}/></i>開封済み</span><span><CheckCheck size={18} strokeWidth={1.7} aria-hidden="true"/>相手が開封済み</span><span><span className="unread-feedback-badge" aria-hidden="true"/>未確認の反応</span></div>;
 }
 export function CalendarGuide(){
-  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。「落書き」で白い線を描けます。完了後に保存すると相手にも共有されます。</li><li>相手の写真は各日0:00（日本時間）に開封可能になります。開封するまで内容は表示されません。開封後は相手の写真にも落書きできます。2人の線は重なって表示され、編集できるのは自分の線だけです。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクション・落書きで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
+  return <div className="calendar-guide"><ol><li>「自分の写真」で12月1〜24日の写真を登録・編集します。「落書き」で白い線を描けます。完了後に保存すると相手にも共有されます。</li><li>相手の写真は各日0:00（お使いの端末の時間）に開封可能になります。開封するまで内容は表示されません。開封済みの写真は、タイムゾーンが変わっても引き続き見られます。開封後は相手の写真にも落書きできます。2人の線は重なって表示され、編集できるのは自分の線だけです。</li><li>写真のスマイルアイコンからリアクションを選べます。コメントは写真ごとに1つ。送信後も編集できます。</li><li>届いたリアクション・コメントは「自分の写真」で確認できます。二重チェックは相手が開封した印です。赤いバッジは未確認のコメント・リアクション・落書きで、写真を開くと消えます。</li></ol><p>写真は招待した2人だけで共有します。</p></div>;
 }
